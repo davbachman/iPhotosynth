@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { Vector3, Quaternion } from 'three'
+import { diameter, locate } from '../web/freehand.js'
+import { largestGap } from '../web/scan.js'
+
+function lap(degrees) {
+  // Unknown world rotation, offset, radius and speed. All optical axes
+  // meet the target but the frames are neither level nor evenly spaced.
+  const target = new Vector3(2, -4, 11)
+  const rotation = new Quaternion().setFromAxisAngle(new Vector3(-4, 3, 5).normalize(), 1.7)
+  const camera = { width: 101, height: 121, cx: 50.5, cy: 60.5, focal: 115 }
+  const images = [],
+    views = []
+  for (const angle of degrees) {
+    const a = (angle * Math.PI) / 180
+    const center = new Vector3(Math.sin(a), -Math.cos(a), 0.35 + 0.2 * Math.sin(a)).multiplyScalar(
+      4 + Math.cos(a),
+    )
+    const forward = center.clone().negate().normalize()
+    const right = new Vector3(Math.cos(a), Math.sin(a), 0)
+    const down = forward.clone().cross(right)
+    const axes = [right, down, forward].map((v) => v.applyQuaternion(rotation))
+    center.applyQuaternion(rotation).add(target)
+    const t = axes.map((v) => -v.dot(center))
+    images.push({ registered: true, R: axes.flatMap((v) => v.toArray()), t })
+    const mask = new Uint8Array(101 * 121)
+    for (let y = 40; y <= 80; y++) mask.fill(1, y * 101 + 30, y * 101 + 71)
+    views.push({ width: 101, height: 121, mask })
+  }
+  return { views, solve: { camera, images } }
+}
+
+test('a recovered, irregular lap puts the subject at the grid center with Z pointing up', () => {
+  const angles = [0, 0, 0, 25, 52, 73, 120, 159, 183, 199, 226, 254, 276, 289, 308, 326, 335, 348]
+  const { views, solve } = lap(angles)
+  solve.images[3].registered = false
+  views[10].mask.fill(0)
+  const { chosen } = locate(views, solve)
+  assert.equal(chosen.length, angles.length - 4)
+  assert.ok(largestGap(chosen).gap < 56)
+  for (const { i, P, azimuth } of chosen) {
+    const error = Math.abs(((azimuth - angles[i] + 90 + 540) % 360) - 180)
+    assert.ok(error < 0.2)
+    const depth = 55 * P[10] + P[11]
+    assert.ok(depth > 0)
+    assert.ok(Math.abs((55 * P[2] + P[3]) / depth - 50) < 1e-6)
+    assert.ok(Math.abs((55 * P[6] + P[7]) / depth - 60) < 1e-6)
+    assert.ok((65 * P[6] + P[7]) / (65 * P[10] + P[11]) < 60)
+  }
+})
+
+test('a partial lap, a repeated frame or an invalid focal length cannot yield a scan', () => {
+  for (const angles of [Array(12).fill(0), Array.from({ length: 20 }, (_, i) => i * 8)]) {
+    const { views, solve } = lap(angles)
+    assert.throws(() => locate(views, solve), /track a full lap/)
+  }
+  const { views, solve } = lap(Array.from({ length: 16 }, (_, i) => i * 22.5))
+  solve.camera.focal = NaN
+  assert.throws(() => locate(views, solve), /track a full lap/)
+})
+
+test('manual span is the horizontal diameter regardless of the starting view or model height', () => {
+  const points = [0, 0, 80, 3, 4, 0, -3, -4, 20, 0, 1, 100]
+  assert.ok(Math.abs(diameter(points) - 10) < 0.002)
+})
+
+test('top correction requires a cluster and only removes solid above observed heights', async () => {
+  const { refineTop } = await import('../web/surface.js')
+  const grid = { w: 64, h: 64, dx: 1, dz: 1, slice: 4096 }
+  const field = new Int8Array(grid.slice * 64).fill(-127)
+  for (let z = 8; z < 55; z++) field.fill(127, z * grid.slice, (z + 1) * grid.slice)
+  const samples = []
+  for (let i = -4; i < 5; i++) for (let j = -4; j < 5; j++) samples.push(i, j, 42)
+  const at = (x, y, z) => field[z * 4096 + y * 64 + x]
+  assert.equal(refineTop(field, grid, samples.slice(0, 27)), false)
+  assert.equal(at(32, 32, 48), 127)
+  assert.equal(refineTop(field, grid, samples), true)
+  assert.ok(at(32, 32, 48) < 0)
+  assert.ok(at(32, 32, 42) > 0)
+  assert.equal(at(32, 32, 7), -127)
+  assert.equal(at(10, 11, 48), 127)
+})

@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta name="apple-mobile-web-app-title" content="iPhotosynth" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png" />
+    <title>iPhotosynth · 3D scanner</title>
+    <link rel="icon" href="./logo.svg" />
+    <link rel="stylesheet" href="./web/style.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand"><img src="./logo.svg" alt="" />iPhotosynth</div>
+      <div class="head-tools">
+        <span class="local"><i></i>On-device processing</span>
+        <button id="offline" data-state="pending" hidden aria-haspopup="dialog">
+          <i></i><span aria-live="polite">Saving app…</span>
+        </button>
+        <button id="phone" hidden><span data-icon="QrCode"></span>Open on phone</button>
+        <button id="guide" aria-label="Scan guide">
+          <span data-icon="CircleHelp"></span><span>Scan guide</span>
+        </button>
+      </div>
+    </header>
+    <main>
+      <aside>
+        <div id="setup">
+          <h1>New scan</h1>
+          <p class="lead">Turn photos of a small object into a 3D model for printing.</p>
+          <div id="method">
+            <h2>Capture method</h2>
+            <div class="segmented">
+              <button id="mat" aria-pressed="true">Scan mat</button>
+              <button id="free" aria-pressed="false">Freehand</button>
+              <button id="turn" aria-pressed="false">Turntable</button>
+            </div>
+            <div id="diagram" aria-hidden="true"></div>
+            <div id="mat-info">
+              <p id="mat-instructions">
+                Center the object on the mat. Walk one slow circle and keep at least three markers in view.
+              </p>
+              <a href="./scan-mat.pdf" target="_blank" rel="noopener"
+                ><span data-icon="Printer"></span>Print scan mat<span data-icon="ArrowUpRight"></span
+              ></a>
+            </div>
+            <div id="free-info" hidden>
+              <p id="free-instructions">
+                Record one slow circle around a still subject in 20–30 seconds. Center the bloom and keep some
+                detailed ground in view. No mat needed.
+              </p>
+              <p>Measure the widest span or height for printing.</p>
+            </div>
+            <div id="turn-info" hidden>
+              <p>Keep the camera level and fixed. Rotate the object clockwise on a plain background.</p>
+              <label class="field"
+                >One full turn<select id="steps">
+                  <option value="8">8 photos · 45°</option>
+                  <option value="12">12 photos · 30°</option>
+                  <option value="16" selected>16 photos · 22.5°</option>
+                  <option value="24">24 photos · 15°</option>
+                </select></label
+              >
+            </div>
+          </div>
+        </div>
+
+        <div id="review" hidden>
+          <div class="row">
+            <h1>Photos</h1>
+            <button class="text" id="clear"><span data-icon="Trash2"></span>Clear scan</button>
+          </div>
+          <div class="row"><span id="source"></span><span id="counter"></span></div>
+          <div id="strip"></div>
+          <p id="hint"></p>
+          <div class="row" id="coverage-row">
+            <svg id="coverage" viewBox="0 0 92 92"></svg>
+            <div>
+              <h2 id="progress-title"></h2>
+              <p id="progress-hint"></p>
+            </div>
+          </div>
+        </div>
+
+        <div id="capture">
+          <button class="primary" id="live-scan" hidden><span data-icon="Scan"></span>Live scan</button>
+          <button class="primary" id="camera">
+            <span data-icon="Camera"></span><span id="capture-label">Auto scan</span>
+          </button>
+          <button class="secondary" id="from-video" hidden><span data-icon="Play"></span>Choose video</button>
+          <button class="secondary" id="import"><span data-icon="Images"></span>Import photos</button>
+          <button class="text" id="alternate" hidden></button>
+          <input type="file" accept="video/*" capture="environment" id="orbit-video" hidden />
+          <input type="file" accept="video/*" id="saved-video" hidden />
+          <input type="file" accept="image/*" multiple id="files" hidden />
+          <input type="file" accept="image/*" capture="environment" id="native" hidden />
+        </div>
+
+        <div id="build-tools" hidden>
+          <label class="field"
+            >Mesh detail<select id="quality">
+              <option value="112">Standard</option>
+              <option value="168">Fine</option>
+            </select></label
+          >
+          <label id="surface" hidden
+            ><input type="checkbox" id="refine" checked /> Refine top from tracked points</label
+          >
+          <button class="primary" id="build"><span data-icon="Box"></span>Build 3D model</button>
+          <button class="text" id="estimate" hidden>Use approximate live shape</button>
+        </div>
+        <div id="finish" hidden>
+          <button id="back" class="text"><span data-icon="ChevronLeft"></span>Review photos</button>
+          <h1>Print settings</h1>
+          <p class="lead" id="scale-hint"></p>
+          <label class="field" id="axis" hidden
+            >Measure by
+            <select id="dimension">
+              <option value="span">Widest span</option>
+              <option value="height">Height</option>
+            </select>
+          </label>
+          <label class="field"
+            ><span id="size-label">Model height</span>
+            <span class="units"
+              ><input
+                type="number"
+                id="height"
+                inputmode="decimal"
+                min="1"
+                max="1000"
+                step="any"
+                required
+              />mm</span
+            ></label
+          >
+          <dl>
+            <div>
+              <dt>Width</dt>
+              <dd id="dim-x"></dd>
+            </div>
+            <div>
+              <dt>Depth</dt>
+              <dd id="dim-y"></dd>
+            </div>
+            <div id="show-height" hidden>
+              <dt>Height</dt>
+              <dd id="dim-z"></dd>
+            </div>
+            <div>
+              <dt>Triangles</dt>
+              <dd id="faces"></dd>
+            </div>
+            <div>
+              <dt>Binary STL</dt>
+              <dd id="size"></dd>
+            </div>
+          </dl>
+          <p id="quality-note"></p>
+          <button class="primary" id="save"><span data-icon="Download"></span>Download STL</button>
+          <button class="secondary" id="share" hidden><span data-icon="Share"></span>Share STL</button>
+          <button class="text" id="again"><span data-icon="Plus"></span>New scan</button>
+        </div>
+        <div id="error" role="alert" hidden></div>
+      </aside>
+
+      <section id="stage" aria-label="3D preview">
+        <div id="viewport">
+          <canvas id="model" aria-label="Interactive 3D model"></canvas>
+          <canvas id="axes" width="180" height="180" aria-hidden="true"></canvas>
+          <div id="measure"><span></span></div>
+          <div class="float top-left">
+            <div class="preview-title"><span data-icon="Box"></span><b id="model-name">Sample model</b></div>
+          </div>
+          <div class="float top-right toolbar">
+            <button title="Solid" id="solid" aria-pressed="true"><span data-icon="Box"></span></button>
+            <button title="Wireframe" id="wire" aria-pressed="false">
+              <span data-icon="Network"></span>
+            </button>
+          </div>
+          <div class="float bottom-middle toolbar">
+            <button title="Zoom out" id="zoom-out"><span data-icon="Minus"></span></button>
+            <button title="Zoom in" id="zoom-in"><span data-icon="Plus"></span></button>
+            <i></i>
+            <button title="Reset view" id="reset"><span data-icon="Scan"></span></button>
+            <button title="Expand preview" id="expand"><span data-icon="Maximize2"></span></button>
+          </div>
+          <button class="float bottom-right" id="example">
+            <span data-icon="Play"></span>Try sample scan
+          </button>
+          <p id="no-webgl" hidden>3D preview requires WebGL 2. You can still build and export a scan.</p>
+        </div>
+        <div id="selected" hidden>
+          <div class="row">
+            <h2 id="frame-label"></h2>
+            <button class="secondary small" id="edit"><span data-icon="Brush"></span>Edit outline</button>
+          </div>
+          <div class="photo-box"><canvas id="photo"></canvas></div>
+          <div class="row">
+            <button class="text" id="toggle-mask">
+              <span data-icon="Eye"></span><span>Hide overlay</span></button
+            ><button class="text" id="pick-subject" hidden aria-pressed="false">
+              <span data-icon="Pipette"></span><span>Pick color</span>
+            </button>
+            <button class="text" id="remove"><span data-icon="Trash2"></span>Remove</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <dialog id="editor">
+      <div class="row">
+        <h2>Edit outline</h2>
+        <button id="cancel-edit" title="Cancel edits"><span data-icon="X"></span></button>
+      </div>
+      <div class="row">
+        <p>Keep the object green.</p>
+        <button class="text" id="focus-mask">Zoom to outline</button>
+      </div>
+      <canvas id="paint"></canvas>
+      <div class="segmented">
+        <button id="add"><span data-icon="Brush"></span>Add</button>
+        <button id="erase"><span data-icon="Eraser"></span>Erase</button>
+        <button id="pick"><span data-icon="Pipette"></span>Backdrop</button>
+      </div>
+      <label class="field" id="brush-field"
+        >Brush size<input type="range" min="2" max="60" value="14" id="radius"
+      /></label>
+      <p id="pick-tip" hidden>Tap the background in the photo to recalculate the outline.</p>
+      <label class="field"
+        >Sensitivity<input type="range" min="-50" max="50" value="0" id="sensitivity"
+      /></label>
+      <div class="row">
+        <button class="text" id="undo"><span data-icon="Undo2"></span>Undo</button
+        ><button id="commit" class="primary small">Save outline</button>
+      </div>
+    </dialog>
+    <dialog id="guided" aria-labelledby="guided-title">
+      <div class="row">
+        <h2 id="guided-title">Live scan</h2>
+        <button id="cancel-live" class="text">Cancel</button>
+      </div>
+      <div id="guided-feed">
+        <video id="guided-video" muted autoplay playsinline></video>
+        <canvas id="overlay" aria-label="Estimated 3D shape over the live camera view"></canvas>
+        <span id="aim"></span>
+        <span id="live-badge">Center the subject</span>
+      </div>
+      <div class="legend" id="legend" hidden>
+        <span><i></i>Seen</span><span><i></i>Needs a view</span>
+        <button id="show-mesh" class="text" aria-pressed="true">Hide model</button>
+      </div>
+      <div class="live-status">
+        <svg id="guided-ring" viewBox="0 0 92 92" aria-label="Estimated coverage around subject"></svg>
+        <div>
+          <b id="guided-count">0 views</b>
+          <p id="guided-hint" role="status">Allow motion and camera access to start.</p>
+        </div>
+      </div>
+      <div class="live-controls">
+        <button id="start-live" class="primary" disabled>Start scan</button>
+        <button id="pause-live" class="secondary" hidden>Pause</button>
+        <button id="finish-live" class="primary" hidden>Done</button>
+      </div>
+    </dialog>
+    <dialog id="live">
+      <div class="row">
+        <h2 id="live-title">Auto scan</h2>
+        <button id="done-camera" class="text">Done</button>
+      </div>
+      <div class="feed">
+        <video muted playsinline autoplay></video>
+        <div id="guide-lines"></div>
+        <span id="saved" hidden>✓ Saved</span>
+      </div>
+      <div class="live-status">
+        <svg id="live-ring" viewBox="0 0 92 92" aria-label="Angles captured"></svg>
+        <div>
+          <b id="shot-label"></b>
+          <p id="camera-hint" aria-live="polite"></p>
+        </div>
+      </div>
+      <div class="live-controls">
+        <button class="secondary" id="pause-camera" disabled>Pause auto scan</button>
+        <button id="shutter" title="Take photo" aria-label="Take photo" hidden disabled></button>
+      </div>
+    </dialog>
+    <dialog id="help">
+      <div class="row">
+        <h1>Scan guide</h1>
+        <button title="Close" id="dismiss"><span data-icon="X"></span></button>
+      </div>
+      <p>
+        Choose a still, opaque object with a distinctive outline. Use soft light and the 1× lens. Avoid
+        reflections and cast shadows.
+      </p>
+      <h2>Freehand · no mat</h2>
+      <p>
+        For a live guide, allow motion and camera access. Hold the phone upright, tilt it down a little and
+        keep the whole subject centered. Tap a petal to pick its color, then tap <strong>Start scan</strong>.
+        Walk around it slowly. Green ticks show saved directions. The orange dot shows your current direction
+        and the yellow dot marks the largest gap. The overlay estimates the shape from outlines and phone
+        orientation. Amber areas may need another angle. Keep the distance steady. Turn around the object
+        without zooming or twisting the phone in place. Tap <strong>Done</strong> to check your photos, then
+        build for full image alignment.
+      </p>
+      <ol>
+        <li>
+          Try one colorful bloom on a calm day. Measure its widest horizontal span or height. Thin stems and
+          spaces between petals can disappear.
+        </li>
+        <li>
+          Tap <strong>Record scan</strong> or choose a saved video. Make one smooth 20–30 second lap, aiming
+          slightly down. Hold the phone upright, keep the subject centered and fill about half the width.
+          Include textured ground or rocks so the browser can track your movement. Avoid zooming.
+        </li>
+        <li>
+          Check the green outlines. If needed, tap <strong>Pick color</strong> then tap a petal to redo all
+          outlines. Paint individual corrections last. The model uses the largest connected shape.
+        </li>
+        <li>
+          Build the model and enter your measurement in millimeters. Inspect the result carefully. Top
+          refinement uses tracked points to estimate visible dips. If the top looks uneven, go back and
+          rebuild with refinement off.
+        </li>
+      </ol>
+      <h2>Scan mat</h2>
+      <ol>
+        <li>
+          <a href="./scan-mat.pdf" target="_blank" rel="noopener">Print the mat</a> on flat white paper at
+          100%. Verify the 50 mm line with a ruler.
+        </li>
+        <li>
+          Center a contrasting object under 110 mm tall and 110 mm across. Use a white backdrop behind the
+          sheet.
+        </li>
+        <li>
+          Walk one slow circle in about 20–30 seconds. Aim down at 25–45° and keep the whole object and three
+          or more complete markers in view.
+        </li>
+        <li>
+          In <strong>Auto scan</strong>, the app saves clear views as you move. Fill the ring or tap Done.
+          Pause to take a single photo. On the local Wi-Fi link, tap <strong>Record scan</strong> and record
+          the lap as one video. Confirm the recording to select views automatically.
+        </li>
+      </ol>
+      <h2>Turntable</h2>
+      <p>
+        Use a solid backdrop that contrasts with the object. Fix the phone at mid-height, pointing
+        horizontally at the rotation axis. Fill about 70% of the center square. Step back to reduce
+        perspective distortion.
+      </p>
+      <p>
+        Rotate clockwise by equal steps. Skip the repeated last view. Import in order or shoot one at a time.
+        Measure the height to set scale before export.
+      </p>
+      <h2>Before printing</h2>
+      <p>
+        Review the green silhouettes and paint corrections. This method keeps the largest connected shape.
+        Hidden recesses and internal cavities can fill in. Check the size, base and supports in your slicer
+        before printing.
+      </p>
+      <p>
+        Processing happens in this tab. The current set of photos stays in memory until you clear the scan or
+        close or reload the tab. Save important shots in Photos first.
+      </p>
+    </dialog>
+    <dialog id="field" aria-labelledby="offline-heading">
+      <div class="row">
+        <h2 id="offline-heading">Scan offline</h2>
+        <button title="Close offline instructions" id="close-field"><span data-icon="X"></span></button>
+      </div>
+      <p id="offline-status" role="status"></p>
+      <button id="retry-offline" hidden class="text">Try again</button>
+      <div id="install-guide">
+        <h3>Set up your iPhone</h3>
+        <ol>
+          <li>
+            Open this page in Safari while online. Tap <strong>Share</strong> and choose
+            <strong>Add to Home Screen</strong>.
+          </li>
+          <li>Keep <strong>Open as Web App</strong> on if shown, then tap <strong>Add</strong>.</li>
+          <li>
+            Open the new icon while still online. Wait for <strong>Offline ready</strong> in that window.
+          </li>
+        </ol>
+      </div>
+      <p>
+        Before leaving, try opening the scanner from its icon in Airplane Mode. If the phone clears its
+        storage, reconnect and open it again.
+      </p>
+      <p>
+        Scans stay on this device. Save your STL to <strong>On My iPhone</strong> before closing. To keep the
+        original video, record in Camera and use <strong>Choose video</strong> in Freehand.
+      </p>
+    </dialog>
+    <dialog id="connect">
+      <div class="row">
+        <h2>Open on your iPhone</h2>
+        <button title="Close" id="close-connect"><span data-icon="X"></span></button>
+      </div>
+      <p>
+        Join the same trusted Wi-Fi network as this computer. Scan this code with your iPhone camera and open
+        the link in Safari.
+      </p>
+      <img id="qr" width="240" height="240" alt="Local scanner address" />
+      <a id="address"></a>
+      <p>
+        Keep this computer awake while scanning. Each browser runs independently. Photos and models stay on
+        the device where you create them.
+      </p>
+    </dialog>
+    <dialog id="busy">
+      <h2 id="task"></h2>
+      <p id="clip-status" hidden></p>
+      <progress></progress><button id="stop" class="text">Cancel</button>
+    </dialog>
+    <script type="module" src="./web/app.js"></script>
+  </body>
+</html>
