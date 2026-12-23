@@ -7,20 +7,22 @@ import { previewMesh } from './preview.js'
 const el = (id) => document.getElementById(id)
 export const liveSupported = window.isSecureContext && !!navigator.mediaDevices?.getUserMedia
 
-export function drawCoverage(svg, views, ticks, current) {
+export function drawCoverage(svg, views, ticks, current, matchedTicks) {
   const ring = Array.from({ length: ticks }, (_, i) => {
     const a = (i * 360) / ticks
-    const filled = views.some((view) => distance(a, view.azimuth) <= Math.max(180 / ticks, 11.5))
+    const filled = matchedTicks
+      ? matchedTicks.has(i)
+      : views.some((view) => distance(a, view.azimuth) <= Math.max(180 / ticks, 11.5))
     return `<path d="M46 5v9" stroke="${filled ? '#278362' : '#dddeda'}" stroke-width="5" stroke-linecap="round" transform="rotate(${90 - a} 46 46)"/>`
   })
   if (Number.isFinite(current)) {
     ring.push(
-      `<circle cx="46" cy="10" r="5.5" fill="#dc501c" stroke="white" stroke-width="1.5" transform="rotate(${90 - current} 46 46)"/>`,
+      `<circle cx="46" cy="${matchedTicks ? -2 : 10}" r="5.5" fill="#dc501c" stroke="white" stroke-width="1.5" transform="rotate(${90 - current} 46 46)"/>`,
     )
   }
   svg.innerHTML =
     ring.join('') +
-    `<text x="46" y="52" text-anchor="middle" font-size="17" font-weight="600" fill="#333">${views.length}</text>`
+    `<text x="46" y="52" text-anchor="middle" font-size="17" font-weight="600" fill="#333">${matchedTicks?.size ?? views.length}</text>`
 }
 
 // One candidate in flight. Transfer the pixels to the worker, then encode

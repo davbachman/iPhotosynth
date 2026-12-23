@@ -254,7 +254,7 @@
         <h2 id="guided-title">Live scan</h2>
         <button id="cancel-live" class="text">Cancel</button>
       </div>
-      <div class="height-bands" aria-label="Views by height">
+      <div class="height-bands" aria-label="Matched angles by height">
         <span id="band-0">Side 0</span>
         <span id="band-1">Top 0</span>
         <span id="band-2">Below 0</span>
@@ -266,13 +266,13 @@
         <span id="live-badge">Center the subject</span>
       </div>
       <div class="legend" id="legend" hidden>
-        <span><i></i>Seen</span><span><i></i>Needs a view</span>
+        <span><i></i>Matched</span><span><i></i>Needs a view</span>
         <button id="show-mesh" class="text" aria-pressed="true">Hide model</button>
       </div>
       <div class="live-status">
-        <svg id="guided-ring" viewBox="0 0 92 92" aria-label="Estimated coverage around subject"></svg>
+        <svg id="guided-ring" viewBox="-9 -9 110 110" role="img" aria-label="Matched angles"></svg>
         <div>
-          <b id="guided-count">0 views</b>
+          <b id="guided-count">0 saved · 0 matched</b>
           <p id="guided-hint" role="status">Allow motion and camera access to start.</p>
         </div>
       </div>
@@ -322,10 +322,15 @@
       <p>
         For a live guide, allow motion and camera access. Hold the phone upright, tilt it down a little and
         keep the whole subject centered. Tap a petal to pick its color, then tap <strong>Start scan</strong>.
-        Walk around it slowly. Green ticks show saved directions. The orange dot shows your current direction
-        and the yellow dot marks the largest gap. The overlay estimates the shape from outlines and phone
-        orientation. Amber areas may need another angle. Keep the distance steady. Turn around the object
-        without zooming or twisting the phone in place.
+        Walk around it slowly. A tick turns green when details on the subject match across overlapping
+        photos. The first photo waits for a match. The orange dot shows your current angle and the yellow
+        dot marks the largest gap. To fill a gray gap, start at a green tick and move slowly through the
+        gap. The camera retries automatically.
+      </p>
+      <p>
+        The overlay estimates the shape from outlines and phone orientation. Amber areas may need another
+        angle. Keep the distance steady and avoid zooming or twisting the phone in place. The final build
+        checks all the photos together and may use a different set of views.
       </p>
       <p>
         Start at the <strong>Side</strong>. Raise the phone and aim down at least 40° for the

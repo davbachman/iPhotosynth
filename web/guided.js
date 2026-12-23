@@ -1,8 +1,9 @@
 import { drawCoverage, liveSupported } from './camera.js'
 import { frameReader } from './photos.js'
-import { guidance, orientationPose, estimateFrame } from './live-geometry.js'
+import { guidance, liveTicks, orientationPose, estimateFrame, sector } from './live-geometry.js'
+import { addCandidate, capturePlan, connectedViews, neighbors } from './live-coverage.js'
 import { liveOverlay } from './live-overlay.js'
-import { heights, heightBand, perPass, newDirection } from './passes.js'
+import { heights, heightBand, perPass } from './passes.js'
 import { previewMesh } from './preview.js'
 
 const el = (id) => document.getElementById(id)
@@ -33,7 +34,7 @@ function changed(a, b) {
   return delta / a.length > 3
 }
 
-export function guidedScan({ views, work, interrupt, save, update, rollback, warning, remaining }) {
+export function guidedScan({ views: originals, work, interrupt, commit, warning }) {
   const dialog = el('guided')
   const video = el('guided-video')
   const canvas = el('overlay')
@@ -44,7 +45,9 @@ export function guidedScan({ views, work, interrupt, save, update, rollback, war
   const badge = el('live-badge'),
     hint = el('guided-hint'),
     toggle = el('show-mesh')
-  let current
+  let current,
+    views,
+    nextId = 0
   function sensor(event) {
     if (!current) return
     current.pose = orientationPose(event, screen.orientation?.angle ?? window.orientation ?? 0)
@@ -62,12 +65,11 @@ export function guidedScan({ views, work, interrupt, save, update, rollback, war
     s.overlay.dispose()
     interrupt()
     dialog.close()
-    if (discard) rollback(s.initial)
-    else update()
+    if (!discard && views !== originals) commit(views)
+    views = null
   }
   function cancel() {
-    if (views.length === current.initial || confirm('Discard the views taken since opening this camera?'))
-      end(true)
+    if (views === originals || confirm('Discard the views taken since opening this camera?')) end(true)
   }
   el('cancel-live').onclick = cancel
   dialog.oncancel = (e) => {
@@ -118,43 +120,61 @@ export function guidedScan({ views, work, interrupt, save, update, rollback, war
 
   function directions(s, pose, message) {
     const pass = s.band ?? 0
-    const group = views.filter((v) => v.pass === pass)
-    const info = guidance(group, pose, pass)
-    const complete = []
+    const groups = heights.map((_, i) => s.matched.filter((v) => v.pass === i))
+    const coverage = groups.map((group, i) => guidance(group, pose, i))
+    const group = groups[pass]
+    const info = coverage[pass]
+    const complete = coverage.map((c) => c.complete)
     for (const [i, label] of heights.entries()) {
-      const subset = views.filter((v) => v.pass === i)
-      complete[i] = guidance(subset, pose, i).complete
       const item = el('band-' + i)
-      item.textContent = label + ' ' + subset.length + (complete[i] ? ' ✓' : '')
+      item.textContent = label + ' ' + coverage[i].ticks.size + (complete[i] ? ' ✓' : '')
       item.classList.toggle('current', pass === i)
       item.setAttribute('aria-current', String(pass === i))
     }
-    drawCoverage(ring, group, 36, pose?.azimuth)
+    drawCoverage(ring, group, liveTicks, pose?.azimuth, info.ticks)
+    ring.setAttribute(
+      'aria-label',
+      heights[pass] + ' · ' + info.ticks.size + ' of ' + liveTicks + ' angles matched',
+    )
     if (info.target !== null) {
       const a = ((90 - info.target) * Math.PI) / 180
       ring.insertAdjacentHTML(
         'beforeend',
         '<circle cx="' +
-          (46 + 35 * Math.sin(a)) +
+          (46 + 25 * Math.sin(a)) +
           '" cy="' +
-          (46 - 35 * Math.cos(a)) +
+          (46 - 25 * Math.cos(a)) +
           '" r="4" stroke="#8c6200" stroke-width="2" fill="#ffda72"/>',
       )
     }
     el('guided-count').textContent =
-      views.length + (views.length === 1 ? ' view' : ' views') + (info.complete ? ' · Lap covered' : '')
+      views.length + ' saved · ' + (info.complete ? 'Lap covered' : s.matched.length + ' matched')
     let suggestion = info.hint
     if (!info.complete && group.length >= perPass)
-      suggestion = 'Height full. Change height or tap Done to review.'
+      suggestion = 'Height full. Remove a photo in review to retry.'
     else if (info.complete) {
       if (complete.every(Boolean)) suggestion = 'All three heights covered. Tap Done to review.'
       else if (!complete[0]) suggestion = 'Move level with the bloom for the side pass.'
       else if (!complete[1]) suggestion = 'Raise the phone slowly. Aim down 40° for the top or tap Done.'
       else suggestion = 'Lower the phone slowly. Aim up 7° from below or tap Done.'
-    }
+    } else if (views.length === 1)
+      suggestion = 'Keep circling slowly. The first two matching views turn green together.'
+    else if (views.length && !s.matched.length)
+      suggestion =
+        views.length >= 8
+          ? 'No matches yet. Focus on textured details or tap Done to try an estimate.'
+          : 'No matches yet. Keep details in focus as you circle slowly.'
+    else if (
+      pose &&
+      !info.ticks.has(sector(pose.azimuth)) &&
+      views.some((v) => v.pass === pass && sector(v.azimuth) === sector(pose.azimuth))
+    )
+      suggestion = group.length
+        ? 'No match here yet. Move back to green, then cross the gap slowly.'
+        : 'Return to a matched height, then change height slowly.'
     if (!s.paused)
       hint.textContent =
-        message || (s.started ? suggestion : 'Tap the subject to pick its color, then start.')
+        message || (s.started ? suggestion : 'Tap the subject to pick its color. Green ticks show matches.')
     if (s.started) {
       badge.textContent =
         (Number(canvas.dataset.views) > 0 ? 'Estimated shape' : 'Capturing outlines') +
@@ -164,10 +184,17 @@ export function guidedScan({ views, work, interrupt, save, update, rollback, war
     }
     el('legend').hidden = !Number(canvas.dataset.views)
     finish.disabled = !views.length
-    if (!remaining()) {
-      hint.textContent = 'Capture full. Tap Done to review your scan.'
-      pause.disabled = true
-    }
+  }
+
+  async function refreshPreview(s) {
+    // Retain an outline-based preview for subjects with too little texture.
+    // Only matched views ever contribute to the mint coverage shading.
+    const source = s.matched.length >= 4 ? s.matched : views.filter((v) => v.P)
+    if (source.length < 4) return
+    const mesh = await previewMesh(source, work)
+    if (current !== s) return
+    s.overlay.setMesh(mesh)
+    canvas.dataset.views = String(source.length)
   }
   async function inspect(s) {
     const revision = s.revision
@@ -190,8 +217,12 @@ export function guidedScan({ views, work, interrupt, save, update, rollback, war
     const pass = s.band
     if (!s.started || s.paused) s.image = image
     const { gray, detail } = visualSample(image)
+    const plan =
+      s.started && !s.paused && detail >= 1.25 && changed(gray, s.previous)
+        ? capturePlan(views, s.matched, pose, pass)
+        : null
     const result = await work(
-      { mode: 'free', subject: s.subject, image },
+      { mode: 'free', subject: s.subject, image, neighbors: plan ? neighbors(views, pose) : null },
       s.started && !s.paused ? [image.data.buffer] : [],
     )
     if (!active()) return
@@ -205,29 +236,29 @@ export function guidedScan({ views, work, interrupt, save, update, rollback, war
       message = 'Tilt toward the sides so the phone can track your direction.'
     else if (detail < 1.25) message = 'Hold steady and wait for focus.'
     start.disabled = !!message
-    const group = views.filter((v) => v.pass === pass)
-    const fresh = newDirection(group, pose)
-    if (active() && s.started && !s.paused && remaining() && !message && fresh && changed(gray, s.previous)) {
-      const photo = await s.reader.encode()
-      if (!active()) return
-      save(view, photo)
-      s.previous = gray
-      if (views.length >= 4) {
+    if (plan && !message) {
+      view.liveId = nextId++
+      const next = addCandidate(views, plan, view)
+      if (next) {
+        const photo = await s.reader.encode()
+        if (!active()) return
+        Object.assign(view, photo)
+        views = next.views
+        s.matched = next.matched
+        s.previous = gray
+        directions(s, pose)
         try {
-          const mesh = await previewMesh(views, work)
-          if (!active()) return
-          s.overlay.setMesh(mesh)
-          canvas.dataset.views = String(views.length)
-        } catch (error) {
+          await refreshPreview(s)
+        } catch {
           if (!active()) return
           message = 'Check the outline and keep the subject centered.'
         }
-      }
+      } else s.previous = gray
     }
     if (!active()) return
     if (!canvas.hidden) {
       if (!estimate.P) s.overlay.clear()
-      else s.overlay.draw(view, views)
+      else s.overlay.draw(view, s.matched)
     }
     directions(s, pose, message)
   }
@@ -245,12 +276,15 @@ export function guidedScan({ views, work, interrupt, save, update, rollback, war
     if (s === current) s.timer = setTimeout(() => loop(s), Math.max(12, 120 - (performance.now() - time)))
   }
   return async function open() {
-    if (current || views.some((v) => !v.live)) return
+    if (current || originals.some((v) => !v.live)) return
     warning()
+    // Keep replacements provisional so Cancel can restore even a full pass.
+    views = originals
+    for (const v of views) v.P = estimateFrame(v, v).P
     const s = (current = {
       reader: frameReader(),
       overlay: liveOverlay(canvas),
-      initial: views.length,
+      matched: connectedViews(views),
       subject: views.at(-1)?.subject,
       revision: 0,
     })
@@ -298,17 +332,10 @@ export function guidedScan({ views, work, interrupt, save, update, rollback, war
       }
       video.srcObject = stream
       await video.play()
+      if (s !== current) return
       if (views.length >= 4) {
         try {
-          const fitted = views.filter((v) => {
-            // Review may have changed the mask since the previous pass.
-            v.P = estimateFrame(v, v).P
-            return v.P
-          })
-          const mesh = await previewMesh(fitted, work)
-          if (s !== current) return
-          s.overlay.setMesh(mesh)
-          canvas.dataset.views = String(fitted.length)
+          await refreshPreview(s)
         } catch {
           if (s !== current) return
         }

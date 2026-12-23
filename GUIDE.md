@@ -12,7 +12,11 @@ The phone processes the images locally. Your scan stays in the tab’s memory. S
 
 Allow camera and motion access. Tap a petal to select the subject if needed. Check that the white outline stays on the bloom, then tap **Start scan**. Move around the subject at a steady distance, keeping the same lens and phone orientation. **Pause** stops taking new photos. **Done** ends capture and opens photo review.
 
-The ring marks saved angles in green, your current angle in orange and the largest gap in yellow. After several views, a coarse model appears over the camera feed. Mint shading means a saved view faces that surface. Amber indicates an oblique or missing view. The shading estimates angle coverage and cannot detect every occlusion.
+**Watch for green ticks.** The first photo waits for a second angle. The scanner compares details on the subject between nearby photos. It turns a tick green when a photo at that angle connects to the main group of matching views. A later photo can connect a whole stretch of earlier views. The saved and matched totals include all heights. The ring counts distinct matched angles at the current height, one tick per 10°.
+
+**Fill gray gaps.** The orange dot shows your direction. The yellow dot marks the largest gap. Start at a green tick and move slowly across the gap at the same height. The camera tries again automatically. If the whole ring stays gray, check the white outline and focus on textured details. Smooth objects may have too few distinctive marks. You can still try building. A complete ring is optional.
+
+After several views, a coarse model appears over the camera feed. Mint shading means a matched view faces that surface. Amber indicates an oblique or missing view. The shading estimates angle coverage and cannot detect every occlusion. The final build checks alignment across all the photos and can accept or reject views the live check judged differently. After a successful visual reconstruction, **Continue live scan** uses that result to update the ring.
 
 ### Capture the top and underside of a flower
 
@@ -36,7 +40,7 @@ Tap the unused count to see the first skipped photo and its reason. **Next unuse
 - **Tracking only** means the photo aligned with the subject. A different view supplied the outline.
 - **Unused** means the scanner skipped that view. Common causes include missing outlines, poor visual matches, or an outline inconsistent with the rest of the scan.
 
-**Back to model** returns to your print settings. You can edit a bad outline, add views, or remove a pass and rebuild. Originals stay in this tab until you remove them, clear the scan or leave the page.
+**Back to model** returns to your print settings. You can edit a bad outline, add views, or remove a pass and rebuild. Each height holds up to 48 photos. Once full, a successful live retake can replace an unmatched photo. **Cancel** restores the photos you had when you opened the camera.
 
 ## Optional local development server
 
@@ -105,7 +109,7 @@ npm run build
 
 For the browser checks, run `npx playwright install chromium webkit`, keep `npm start` or `npm run phone` running, and use `npm run test:browser` and `npm run test:clip` in another terminal. Localhost tests simulate a live camera moving around the mat. The clip test generates a portrait H.264 orbit with repeated angles and missing markers. Set `SCANNER_URL` to the actual Wi-Fi URL to exercise the recording input. Screenshots go under `output/playwright/`. These tests do not measure a physical iPhone, lens, printed sheet or 3D print.
 
-The browser test also checks that a normal tab opens without an installation prompt, service worker or offline download. Run `npm run test:live` to check synthetic camera and orientation input, the evolving projected model, pauses, direction hints and cleanup. Use `npm run test:live -- --fallback` to test automatic estimation when a plain object lacks trackable texture. Run `npm run test:subset` to test a shaky lap with obscured frames and an unrelated second pass through STL export and photo review. Run `npm run test:passes` for a three-height flower scan through STL export, and `npm run test:previews` for marker tracking, turntable steps and overlay alignment. These checks use the installed browser engines. Pass `SCANNER_URL` with a trailing slash to test a hosted project path.
+The browser test also checks that a normal tab opens without an installation prompt, service worker or offline download. Run `npm run test:live` to check synthetic camera and orientation input, the evolving projected model, pauses, direction hints and cleanup. Use `npm run test:live -- --gap` to check that an unrelated photo leaves one tick gray and a matching retake fills it through reconstruction. Use `npm run test:live -- --fallback` to test automatic estimation when a plain object lacks trackable texture. Run `npm run test:subset` to test a shaky lap with obscured frames and an unrelated second pass through STL export and photo review. Run `npm run test:passes` for a three-height flower scan through STL export, and `npm run test:previews` for marker tracking, turntable steps and overlay alignment. These checks use the installed browser engines. Pass `SCANNER_URL` with a trailing slash to test a hosted project path.
 
 Run `npm run test:freehand` with the compiled server running to generate a portrait H.264 flower lap with varying speed and framing. It tests camera and saved-video inputs, cancellation, color selection, reconstruction, and the dimensions of exported STL files in WebKit and Chromium. To reuse the generated video run `npm run test:freehand -- --reuse`. A static host must serve `.wasm` as `application/wasm`.
 

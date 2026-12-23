@@ -3,6 +3,7 @@ import { carve } from './hull.js'
 import { scanFrame } from './orbit.js'
 import { foreground } from './foreground.js'
 import { matchPair } from './sift.js'
+import { liveFeatures, verifyPair } from './live-match.js'
 
 function matchLap(frames, pairs) {
   const matches = []
@@ -21,7 +22,14 @@ self.onmessage = ({ data }) => {
     } else if (data.mode === 'free') {
       const { width, height } = data.image
       const mask = foreground(data.image, { subject: data.subject })
-      self.postMessage({ result: { width, height, mask, free: true } }, [mask.buffer])
+      const result = { width, height, mask, free: true }
+      if (data.neighbors) {
+        result.features = liveFeatures(data.image, mask)
+        result.links = data.neighbors
+          .filter(({ features }) => verifyPair(result.features, features))
+          .map(({ id }) => id)
+      }
+      self.postMessage({ result }, [mask.buffer])
     } else if (data.angles) {
       const result = scanFrame(data.image, data.angles, data.trackOnly)
       self.postMessage({ result }, result.view ? [result.view.mask.buffer] : [])

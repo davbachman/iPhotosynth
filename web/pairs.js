@@ -108,6 +108,14 @@ export function candidatePairs(views, probes = [], window = 5) {
     add(i - 1, i)
     if (i >= 2) add(i - 2, i)
   }
+  // A retake can be far from its real neighbors in capture order.
+  // Recheck the live links with the full reconstruction's SIFT matcher.
+  const live = new Map()
+  for (const [i, view] of views.entries()) {
+    if (!view.links) continue
+    for (const id of view.links) if (live.has(id)) add(live.get(id), i)
+    live.set(view.liveId, i)
+  }
 
   const matches = new Map()
   for (const { a, b, ia } of probes) {

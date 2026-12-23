@@ -2,6 +2,9 @@
 // axis points from the phone to the subject, opposite the device's +Z.
 const rad = Math.PI / 180
 const wrap = (a) => a - 360 * Math.floor((a + 180) / 360)
+export const liveTicks = 36
+const step = 360 / liveTicks
+export const sector = (azimuth) => (Math.round(wrap(azimuth) / step) + liveTicks) % liveTicks
 
 // W3C intrinsic Z-X'-Y'' rotation. The third column points toward the
 // photographer. The bottom row gives the vertical component of each device
@@ -87,28 +90,33 @@ export function estimateFrame({ width, height, mask }, pose) {
 // A target is an azimuth in the same frame as the phone, not a pixel
 // coordinate. While facing the object, increasing azimuth is a step right.
 export function guidance(views, current, pass) {
-  const angles = views
-    .map((v) => v.azimuth)
-    .filter(Number.isFinite)
-    .map(wrap)
-    .sort((a, b) => a - b)
-  if (!angles.length) return { hint: 'Center the subject and hold steady.', complete: false, target: null }
+  // Count each tick once. Extra photos taken while changing elevation
+  // cannot close a neighboring gap or complete a lap.
+  const ticks = new Set(
+    views
+      .map((v) => v.azimuth)
+      .filter(Number.isFinite)
+      .map(sector),
+  )
+  const angles = [...ticks].map((i) => wrap(i * step)).sort((a, b) => a - b)
+  if (!angles.length)
+    return { ticks, hint: 'Circle slowly to match overlapping views.', complete: false, target: null }
   let gap = 0,
     target = null
   for (let i = 0; i < angles.length; i++) {
     const span = (angles[i + 1] ?? angles[0] + 360) - angles[i]
     if (span > gap) {
       gap = span
-      target = wrap(angles[i] + gap / 2)
+      target = wrap(angles[i] + Math.round(gap / (2 * step)) * step)
     }
   }
-  if (angles.length >= 24 && gap <= 18) {
+  if (ticks.size === liveTicks) {
     const elevated = views.filter((v) => v.elevation >= 42).length
     const hint =
       elevated < 3
         ? 'Lap covered. Raise the phone for top views or tap Done.'
         : 'Lap covered. Tap Done to review.'
-    return { hint, complete: true, target: null }
+    return { ticks, hint, complete: true, target: null }
   }
   const delta = wrap(target - current?.azimuth)
   let hint
@@ -116,7 +124,7 @@ export function guidance(views, current, pass) {
   else if (pass === undefined && current?.elevation < 6) hint = 'Raise the phone a little and aim down.'
   else if (angles.length === 1 || !Number.isFinite(delta))
     hint = 'Circle slowly, keeping the subject centered.'
-  else if (Math.abs(delta) < 5) hint = 'Hold steady to fill this gap.'
+  else if (sector(current.azimuth) === sector(target)) hint = 'Hold steady to fill this gap.'
   else hint = 'Move ' + (delta > 0 ? 'right' : 'left') + ' around the subject toward the gap.'
-  return { hint, complete: false, target }
+  return { ticks, hint, complete: false, target }
 }

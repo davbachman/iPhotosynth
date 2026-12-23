@@ -1,4 +1,5 @@
 import { distance } from './orbit.js'
+import { sector } from './live-geometry.js'
 
 // Angles are from the subject's horizontal plane, positive looking down.
 export const heights = ['Side', 'Top', 'Below']
@@ -14,11 +15,15 @@ export function heightBand(elevation, previous) {
 
 // Keep overlapping views as the lens moves between heights. In particular,
 // a completed side lap should not suppress photos taken while lifting the phone.
-export function newDirection(group, pose) {
+export function similarDirection(v, pose) {
   return (
-    group.length < perPass &&
-    !group.some((v) => distance(v.azimuth, pose.azimuth) < 8 && Math.abs(v.elevation - pose.elevation) < 12)
+    Math.abs(v.elevation - pose.elevation) < 12 &&
+    (sector(v.azimuth) === sector(pose.azimuth) || distance(v.azimuth, pose.azimuth) < 4)
   )
+}
+
+export function newDirection(group, pose) {
+  return group.length < perPass && !group.some((v) => similarDirection(v, pose))
 }
 
 export function passesOf(views) {

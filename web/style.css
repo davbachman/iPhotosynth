@@ -1230,10 +1230,22 @@ video {
 }
 #guided-ring {
   flex: none;
-  width: 72px;
+  width: 86px;
 }
 #guided .live-status {
   margin-top: 6px;
+  gap: 9px;
+}
+#guided-count {
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 370px) {
+  #guided-ring {
+    width: 76px;
+  }
+  #guided-count {
+    font-size: 13px;
+  }
 }
 @media (max-height: 540px) and (orientation: landscape) {
   #guided[open] {

@@ -76,7 +76,7 @@ function selectMode(method) {
   if (free && canGuide)
     set(
       'free-instructions',
-      'Circle the bloom with Live scan. Raise the phone for the top, then aim up from below for the underside. Each pass adds to one model.',
+      'Circle the bloom slowly. Green ticks mark matching views. Revisit gray gaps at each height to fill them in.',
     )
   show('camera', true)
   show('import', true)
@@ -227,7 +227,7 @@ function update() {
   if (mode === 'free') {
     const live = views[0]?.live
     const another = !live && nextPass(views) !== undefined
-    show('capture', remaining() > 0 && !result && !sample && (another || (live && canGuide)))
+    show('capture', !result && !sample && ((remaining() > 0 && another) || (live && canGuide)))
     show('live-scan', canGuide && (!views.length || live))
     show('camera', another)
     show('from-video', another)
@@ -563,7 +563,20 @@ const openCamera = installCamera({
   update,
   warning,
 })
-el('live-scan').onclick = guidedScan({ views, work, interrupt, save, update, rollback, warning, remaining })
+el('live-scan').onclick = guidedScan({
+  views,
+  work,
+  interrupt,
+  warning,
+  commit(next) {
+    invalidateScan()
+    for (const v of views) if (!next.includes(v)) URL.revokeObjectURL(v.url)
+    for (const v of next) v.url ??= URL.createObjectURL(v.blob)
+    views.splice(0, views.length, ...next)
+    selected = views.length - 1
+    update()
+  },
+})
 el('from-video').onclick = () => el('saved-video').click()
 el('camera').onclick = () => {
   warning()
@@ -752,6 +765,11 @@ async function buildModel(estimateOnly) {
     el('height').value = mode === 'mat' ? size[2].toFixed(2) : ''
     el('height').placeholder = 'Required'
     report = usage
+    if (views[0]?.live && !estimated) {
+      views.forEach((v, i) => {
+        v.registered = usage.photos[i].status !== 'unused'
+      })
+    }
     reviewModel = null
     result = { ...mesh, size, span: mode === 'free' ? diameter(mesh.positions) : null }
     update()
