@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Vector3, Quaternion } from 'three'
 import { diameter, locate } from '../web/freehand.js'
+import { carve } from '../web/hull.js'
 import { largestGap } from '../web/scan.js'
 
-function lap(degrees) {
+function lap(degrees, elevations) {
   // Unknown world rotation, offset, radius and speed. All optical axes
   // meet the target but the frames are neither level nor evenly spaced.
   const target = new Vector3(2, -4, 11)
@@ -12,11 +13,10 @@ function lap(degrees) {
   const camera = { width: 101, height: 121, cx: 50.5, cy: 60.5, focal: 115 }
   const images = [],
     views = []
-  for (const angle of degrees) {
+  for (const [i, angle] of degrees.entries()) {
     const a = (angle * Math.PI) / 180
-    const center = new Vector3(Math.sin(a), -Math.cos(a), 0.35 + 0.2 * Math.sin(a)).multiplyScalar(
-      4 + Math.cos(a),
-    )
+    const z = elevations ? Math.tan((elevations[i] * Math.PI) / 180) : 0.35 + 0.2 * Math.sin(a)
+    const center = new Vector3(Math.sin(a), -Math.cos(a), z).multiplyScalar(4 + Math.cos(a))
     const forward = center.clone().negate().normalize()
     const right = new Vector3(Math.cos(a), Math.sin(a), 0)
     const down = forward.clone().cross(right)
@@ -28,7 +28,8 @@ function lap(degrees) {
     for (let y = 40; y <= 80; y++) mask.fill(1, y * 101 + 30, y * 101 + 71)
     views.push({ width: 101, height: 121, mask })
   }
-  return { views, solve: { camera, images } }
+  const world = (x, y, z) => new Vector3(x, y, z).applyQuaternion(rotation).add(target).toArray()
+  return { views, solve: { camera, images }, world }
 }
 
 test('a recovered, irregular lap puts the subject at the grid center with Z pointing up', () => {
@@ -80,4 +81,86 @@ test('top correction requires a cluster and only removes solid above observed he
   assert.ok(at(32, 32, 42) > 0)
   assert.equal(at(32, 32, 7), -127)
   assert.equal(at(10, 11, 48), 127)
+})
+
+test('top, side and underside passes all survive thinning even with identical headings', () => {
+  const headings = Array.from({ length: 40 }, (_, i) => i * 9)
+  for (const heights of [
+    [20, 54, -22],
+    [-22, 20, 54],
+    [54, -22, 20],
+  ]) {
+    const elevations = heights.flatMap((h) => headings.map(() => h))
+    const { views, solve } = lap(
+      heights.flatMap(() => headings),
+      elevations,
+    )
+    const { chosen } = locate(views, solve)
+    assert.ok(chosen.length <= 44 && chosen.length >= 36)
+    for (const height of heights) {
+      const pass = chosen.filter((v) => elevations[v.i] === height)
+      assert.ok(pass.every((v) => Math.abs(v.elevation - height) < 0.01))
+      assert.ok(pass.length >= 8)
+      assert.ok(largestGap(pass).gap <= 64)
+    }
+  }
+})
+
+test('observations from below refine the underside independently from the top', () => {
+  const headings = Array.from({ length: 12 }, (_, i) => i * 30)
+  const heights = [-32, 5, 45]
+  const { views, solve, world } = lap(
+    heights.flatMap(() => headings),
+    heights.flatMap((h) => headings.map(() => h)),
+  )
+  const lower = [
+    [0, 0],
+    [1, 0],
+    [2, 0],
+  ]
+  const upper = [
+    [24, 0],
+    [25, 0],
+    [26, 0],
+  ]
+  solve.points = []
+  for (let i = -4; i <= 4; i++)
+    for (let j = -4; j <= 4; j++) {
+      for (const sign of [-1, 1])
+        solve.points.push({
+          xyz: world(i * 0.019, j * 0.019, sign * 0.29),
+          track: sign === 1 ? upper : lower,
+          error: 0.1,
+        })
+    }
+  // Opposing observations of a single thin edge, poorly localized features,
+  // and isolated two-camera matches should never drive height corrections.
+  solve.points.push(
+    { xyz: world(0, 0, 0), track: upper.concat(lower), error: 0.1 },
+    { xyz: world(0, 0, -0.3), track: lower, error: 3 },
+    { xyz: world(0, 0, -0.3), track: lower.slice(0, 2), error: 0.1 },
+  )
+  const { chosen, surface, underside } = locate(views, solve)
+  assert.equal(surface.length, 3 * 81)
+  assert.equal(underside.length, 3 * 81)
+  assert.ok(surface[2] > 55 && underside[2] < 55)
+  const frames = chosen.map(({ i, P }) => ({ ...views[i], P }))
+  const options = { radius: 55, height: 110, resolution: 80 }
+  const raw = carve(frames, options)
+  const corrected = carve(frames, { ...options, surface, underside })
+  assert.equal(corrected.refined, true)
+  assert.equal(corrected.refinedBelow, true)
+  function centerRange(mesh) {
+    const heights = []
+    const p = mesh.positions
+    for (let k = 0; k < p.length; k += 3)
+      if (Math.hypot(p[k], p[k + 1]) < 3) heights.push(p[k + 2] + mesh.zOffset)
+    assert.ok(heights.length)
+    return [Math.min(...heights), Math.max(...heights)]
+  }
+  const [bottom, top] = centerRange(raw)
+  const [low, high] = centerRange(corrected)
+  assert.ok(low > bottom + 4)
+  assert.ok(high < top - 4)
+  assert.ok(low < high - 10)
 })

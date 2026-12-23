@@ -674,6 +674,7 @@ progress {
   margin: 16px auto 8px;
 }
 #live {
+  max-height: 96dvh;
   text-align: center;
 }
 .feed {
@@ -687,7 +688,11 @@ progress {
 video {
   display: block;
   max-width: 100%;
-  max-height: 53dvh;
+  max-height: min(53dvh, calc(96dvh - 318px));
+}
+#camera-overlay {
+  position: absolute;
+  pointer-events: none;
 }
 #guide-lines {
   position: absolute;
@@ -1041,7 +1046,7 @@ video {
     align-items: center;
   }
   #live .feed {
-    grid-area: 1 / 1 / 4 / 2;
+    grid-area: 1 / 1 / 5 / 2;
     margin-top: 0;
   }
   #live video {
@@ -1143,6 +1148,43 @@ video {
 #guided .row {
   margin-bottom: 10px;
 }
+#pass-bar {
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+#pass-list,
+.height-bands {
+  display: flex;
+  gap: 3px;
+  font-weight: 600;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#pass-list button,
+.height-bands span {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--light);
+  color: var(--muted);
+}
+#pass-list button[aria-pressed='true'],
+.height-bands .current {
+  color: #155b45;
+  background: #d9f4e7;
+}
+#drop-pass {
+  color: var(--accent);
+  font-size: 12px;
+}
+.height-bands {
+  margin-bottom: 10px;
+}
+.height-bands span {
+  flex: 1;
+  padding-inline: 3px;
+  text-align: center;
+}
 #guided-feed {
   position: relative;
   display: grid;
@@ -1156,7 +1198,7 @@ video {
   background: #151917;
 }
 #guided-video {
-  max-height: min(60dvh, calc(94dvh - 258px));
+  max-height: min(60dvh, calc(94dvh - 318px));
   width: auto;
   height: auto;
   cursor: crosshair;
@@ -1233,9 +1275,34 @@ video {
     gap: 0 14px;
   }
   #guided-feed {
-    grid-area: 1 / 1 / 5 / 2;
+    grid-area: 1 / 1 / 6 / 2;
   }
   #guided-video {
     max-height: 80dvh;
+  }
+}
+
+@media (max-width: 370px), (max-height: 540px) {
+  .legend {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .legend,
+  .legend .text {
+    font-size: 12px;
+  }
+}
+
+@media (max-height: 680px) {
+  #live,
+  #guided {
+    padding: 12px;
+  }
+  #live .live-controls,
+  #guided .live-controls {
+    margin-top: 6px;
+  }
+  #live .live-status {
+    margin-top: 6px;
   }
 }

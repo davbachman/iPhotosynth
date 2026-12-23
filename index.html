@@ -49,8 +49,8 @@
             </div>
             <div id="free-info" hidden>
               <p id="free-instructions">
-                Record one slow circle around a still subject in 20–30 seconds. Center the bloom and keep some
-                detailed ground in view. No mat needed.
+                Record one slow circle in 20–30 seconds. Add up to two more laps from above or below. Keep the
+                bloom centered and the background in focus.
               </p>
               <p>Measure the widest span or height for printing.</p>
             </div>
@@ -74,6 +74,10 @@
             <button class="text" id="clear"><span data-icon="Trash2"></span>Clear scan</button>
           </div>
           <div class="row"><span id="source"></span><span id="counter"></span></div>
+          <div class="row" id="pass-bar" hidden>
+            <div id="pass-list" aria-label="Jump to a pass"></div>
+            <button class="text" id="drop-pass">Remove pass</button>
+          </div>
           <div id="strip"></div>
           <p id="hint"></p>
           <div class="row" id="coverage-row">
@@ -86,12 +90,18 @@
         </div>
 
         <div id="capture">
-          <button class="primary" id="live-scan" hidden><span data-icon="Scan"></span>Live scan</button>
+          <button class="primary" id="live-scan" hidden>
+            <span data-icon="Scan"></span><span>Live scan</span>
+          </button>
           <button class="primary" id="camera">
             <span data-icon="Camera"></span><span id="capture-label">Auto scan</span>
           </button>
-          <button class="secondary" id="from-video" hidden><span data-icon="Play"></span>Choose video</button>
-          <button class="secondary" id="import"><span data-icon="Images"></span>Import photos</button>
+          <button class="secondary" id="from-video" hidden>
+            <span data-icon="Play"></span><span>Choose video</span>
+          </button>
+          <button class="secondary" id="import">
+            <span data-icon="Images"></span><span>Import photos</span>
+          </button>
           <button class="text" id="alternate" hidden></button>
           <input type="file" accept="video/*" capture="environment" id="orbit-video" hidden />
           <input type="file" accept="video/*" id="saved-video" hidden />
@@ -107,7 +117,7 @@
             </select></label
           >
           <label id="surface" hidden
-            ><input type="checkbox" id="refine" checked /> Refine top from tracked points</label
+            ><input type="checkbox" id="refine" checked /> Refine top and underside from tracked points</label
           >
           <button class="primary" id="build"><span data-icon="Box"></span>Build 3D model</button>
           <button class="text" id="estimate" hidden>Use approximate live shape</button>
@@ -243,6 +253,11 @@
         <h2 id="guided-title">Live scan</h2>
         <button id="cancel-live" class="text">Cancel</button>
       </div>
+      <div class="height-bands" aria-label="Views by height">
+        <span id="band-0">Side 0</span>
+        <span id="band-1">Top 0</span>
+        <span id="band-2">Below 0</span>
+      </div>
       <div id="guided-feed">
         <video id="guided-video" muted autoplay playsinline></video>
         <canvas id="overlay" aria-label="Estimated 3D shape over the live camera view"></canvas>
@@ -273,8 +288,13 @@
       </div>
       <div class="feed">
         <video muted playsinline autoplay></video>
+        <canvas id="camera-overlay" aria-label="3D preview over the camera image"></canvas>
         <div id="guide-lines"></div>
         <span id="saved" hidden>✓ Saved</span>
+      </div>
+      <div class="legend" id="camera-legend" hidden>
+        <span><i></i>Seen</span><span><i></i>Needs a view</span>
+        <button id="toggle-camera-model" class="text" aria-pressed="true">Hide model</button>
       </div>
       <div class="live-status">
         <svg id="live-ring" viewBox="0 0 92 92" aria-label="Angles captured"></svg>
@@ -304,8 +324,18 @@
         Walk around it slowly. Green ticks show saved directions. The orange dot shows your current direction
         and the yellow dot marks the largest gap. The overlay estimates the shape from outlines and phone
         orientation. Amber areas may need another angle. Keep the distance steady. Turn around the object
-        without zooming or twisting the phone in place. Tap <strong>Done</strong> to check your photos, then
-        build for full image alignment.
+        without zooming or twisting the phone in place.
+      </p>
+      <p>
+        Start at the <strong>Side</strong>. Raise the phone and aim down at least 40° for the
+        <strong>Top</strong>. Lower the lens below the bloom and aim up at least 7° for
+        <strong>Below</strong>. The highlighted height and its coverage ring change automatically. Move
+        gradually so neighboring views overlap. You can revisit a gap at any height. Pause and tap a petal
+        again if the underside is a different color.
+      </p>
+      <p>
+        Tap <strong>Done</strong> after any pass. Review your photos, continue the live scan or build one
+        model from all the heights. Keep the app open until you export.
       </p>
       <ol>
         <li>
@@ -313,17 +343,20 @@
           spaces between petals can disappear.
         </li>
         <li>
-          Tap <strong>Record scan</strong> or choose a saved video. Make one smooth 20–30 second lap, aiming
-          slightly down. Hold the phone upright, keep the subject centered and fill about half the width.
-          Include textured ground or rocks so the browser can track your movement. Avoid zooming.
+          For video instead of Live scan, tap <strong>Record scan</strong> or choose a saved video. Make one
+          smooth 20–30 second lap, aiming slightly down. Hold the phone upright, keep the subject centered and
+          fill about half the width. Include textured ground or rocks so the browser can track your movement.
+          Avoid zooming. Add up to two more videos or batches of photos. Start each near the side and
+          gradually move higher or lower. Use the same lens, orientation, starting side and direction. The
+          live overlay is available in the app’s camera only.
         </li>
         <li>
           Check the green outlines. If needed, tap <strong>Pick color</strong> then tap a petal to redo all
           outlines. Paint individual corrections last. The model uses the largest connected shape.
         </li>
         <li>
-          Build the model and enter your measurement in millimeters. Inspect the result carefully. Top
-          refinement uses tracked points to estimate visible dips. If the top looks uneven, go back and
+          Build the model and enter your measurement in millimeters. Inspect the result carefully. Surface
+          refinement uses tracked points on the top and underside. If the surfaces look uneven, go back and
           rebuild with refinement off.
         </li>
       </ol>
@@ -342,9 +375,10 @@
           or more complete markers in view.
         </li>
         <li>
-          In <strong>Auto scan</strong>, the app saves clear views as you move. Fill the ring or tap Done.
-          Pause to take a single photo. On the local Wi-Fi link, tap <strong>Record scan</strong> and record
-          the lap as one video. Confirm the recording to select views automatically.
+          In <strong>Auto scan</strong>, the app saves clear views as you move. The preview follows the
+          markers and disappears if tracking is lost. Fill the ring or tap Done. Pause to take a single photo.
+          On the local Wi-Fi link, tap <strong>Record scan</strong> and record the lap as one video. Confirm
+          the recording to select views automatically.
         </li>
       </ol>
       <h2>Turntable</h2>
@@ -355,7 +389,8 @@
       </p>
       <p>
         Rotate clockwise by equal steps. Skip the repeated last view. Import in order or shoot one at a time.
-        Measure the height to set scale before export.
+        The live model shows where the next step should line up. It cannot sense rotation. Measure the height
+        to set scale before export.
       </p>
       <h2>Before printing</h2>
       <p>

@@ -20,7 +20,7 @@ export function poseHint(pose, angles) {
     return 'Angle covered. Keep moving around the object.'
 }
 
-export function scanFrame(image, angles) {
+export function scanFrame(image, angles, trackOnly = false) {
   let pose
   try {
     pose = detectMat(image)
@@ -29,19 +29,23 @@ export function scanFrame(image, angles) {
     return { hint: error.message }
   }
   const { azimuth } = pose
-  const hint = poseHint(pose, angles)
-  if (hint) return { hint, azimuth }
-
+  // Keep the model registered to the markers even while the photographer
+  // has paused auto capture or is revisiting an already saved direction.
   const { width, height } = image
+  const tracking = { azimuth, pose: { ...pose, width, height } }
+  if (trackOnly) return tracking
+  const hint = poseHint(pose, angles)
+  if (hint) return { ...tracking, hint }
+
   const mask = segment(image, pose.P, markers)
   let area = 0
   for (let i = 0; i < mask.length; i++) {
     if (!mask[i]) continue
     if (i < 2 * width || i >= (height - 2) * width || i % width < 2 || i % width >= width - 2)
-      return { hint: 'Step back to fit the whole object in the frame.', azimuth }
+      return { ...tracking, hint: 'Step back to fit the whole object in the frame.' }
     area++
   }
   if (area < width * height * 0.00025)
-    return { hint: 'Center the object and use a contrasting background.', azimuth }
-  return { azimuth, view: { ...pose, mask, width, height } }
+    return { ...tracking, hint: 'Center the object and use a contrasting background.' }
+  return { ...tracking, view: { ...tracking.pose, mask } }
 }

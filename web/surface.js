@@ -1,14 +1,16 @@
-// The visual hull fills openings invisible in the outlines. Estimate a
-// local top surface only around clusters of triangulated observations.
-// Limit this height-field correction to the upper part of a solid column.
-// It cannot create new solid material or separate overlapping petals.
-export function refineTop(field, { w, h, dx, dz, slice }, samples) {
+// The visual hull fills openings invisible in the outlines. Trim a column
+// from its observed side only where several nearby measurements agree.
+// For the underside, reflect both voxel and sample Z into the same frame.
+// This avoids allocating a second volume and preserves the opposite face.
+function refine(field, { w, h, dx, dz, slice }, samples, below) {
   if (!samples || samples.length < 3 * 30) return false
+  const reflect = (z) => (below ? h - 1 - z : z)
   const bottom = new Uint16Array(slice)
   const top = new Uint16Array(slice)
   for (let z = 1; z < h - 1; z++) {
+    const base = reflect(z) * slice
     for (let i = 0; i < slice; i++) {
-      if (field[i + z * slice] <= 0) continue
+      if (field[i + base] <= 0) continue
       if (!bottom[i]) bottom[i] = z
       top[i] = z
     }
@@ -22,7 +24,8 @@ export function refineTop(field, { w, h, dx, dz, slice }, samples) {
   for (let k = 0; k < samples.length; k += 3) {
     const x = samples[k] / dx + middle,
       y = samples[k + 1] / dx + middle,
-      z = samples[k + 2] / dz + 0.5
+      z = reflect(samples[k + 2] / dz + 0.5)
+    if (x < 0 || y < 0 || x > w - 1 || y > w - 1) continue
     const pos = Math.round(x) + w * Math.round(y)
     if (!top[pos] || z < bottom[pos] + 0.25 * (top[pos] - bottom[pos]) || z > top[pos] + 2 / dz) continue
     supported++
@@ -47,11 +50,19 @@ export function refineTop(field, { w, h, dx, dz, slice }, samples) {
     const level = top[i] + 0.5 - confidence * (top[i] + 0.5 - target)
     if (level >= top[i] + 0.5) continue
     for (let z = Math.max(1, Math.floor(level) - 3); z <= top[i] + 3 && z < h - 1; z++) {
-      const at = i + z * slice
+      const at = i + reflect(z) * slice
       const d = Math.max(-127, Math.round((level - z) * 48))
       if (field[at] > 0 && d <= 0) changed = true
       field[at] = Math.min(field[at], d)
     }
   }
   return changed
+}
+
+export function refineTop(field, grid, samples) {
+  return refine(field, grid, samples, false)
+}
+
+export function refineUnderside(field, grid, samples) {
+  return refine(field, grid, samples, true)
 }

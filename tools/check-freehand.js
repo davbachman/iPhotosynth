@@ -5,7 +5,7 @@ import { chromium, webkit } from 'playwright'
 import { diameter } from '../web/freehand.js'
 import { dimensions } from '../web/scan.js'
 
-const url = process.env.SCANNER_URL || 'http://127.0.0.1:4178'
+const url = (process.env.SCANNER_URL || 'http://127.0.0.1:4178').replace(/\/$/, '')
 const out = 'output/playwright'
 if (!process.argv.includes('--reuse')) await import('./record-flower.js')
 
@@ -75,6 +75,30 @@ async function check(type, sample) {
     }
     await idle()
     assert.equal(await page.locator('#strip button').count(), sample ? 36 : 48)
+    if (!sample) {
+      // Cancel midway through an added pass and verify that the previous
+      // lap survives. The same fixture exercises pass deletion and reuse.
+      const extra = await open('#from-video')
+      await extra.setFiles(out + '/flower.mp4')
+      await page.waitForFunction(() => parseInt(document.querySelector('#clip-status').textContent, 10) >= 3)
+      await page.click('#stop')
+      await idle()
+      assert.equal(await page.locator('#strip button').count(), 48)
+      const next = await open('#camera')
+      await next.setFiles(out + '/flower.mp4')
+      await idle()
+      assert.deepEqual(await page.locator('#pass-list button').allTextContents(), [
+        'Pass 1 · 48',
+        'Pass 2 · 48',
+      ])
+      assert.equal(await page.locator('#strip button').count(), 96)
+      assert.ok(await page.isVisible('#from-video'))
+      assert.equal(await page.isVisible('#live-scan'), false)
+      page.once('dialog', (d) => d.accept())
+      await page.click('#drop-pass')
+      assert.equal(await page.locator('#strip button').count(), 48)
+      assert.equal(await page.isVisible('#pass-bar'), false)
+    }
     await page.click('#pick-subject')
     await page.click('#photo')
     await idle()

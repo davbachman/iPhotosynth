@@ -1,10 +1,11 @@
 import { extractFeatures, reconstruct } from 'colmap-wasm'
 
 import { retry, locate } from './freehand.js'
+import { candidatePairs, coversPasses, matchingPlan } from './pairs.js'
 
 // Bound the quadratic descriptor comparison on phones. Prefer features
 // spanning several pixels over fine noise when a frame is highly textured.
-function limitFeatures(frame, limit = 2700) {
+function limitFeatures(frame, limit) {
   if (frame.count <= limit) return frame
   const { keypoints: kp, count } = frame
   const area = Array.from({ length: count }, (_, i) => {
@@ -29,33 +30,64 @@ function limitFeatures(frame, limit = 2700) {
 export async function track(views, { signal, work, stage, progress }) {
   const { width, height } = views[0]
   if (views.some((v) => v.width !== width || v.height !== height)) {
-    throw Error('Use one video or photos with the same aspect ratio and orientation.')
+    throw Error('Use the same aspect ratio and orientation for every view.')
+  }
+  const { multiple, probes, featureLimit } = matchingPlan(views)
+  function failedAlignment() {
+    if (!multiple) throw Error(retry)
+    const error = Error(
+      'Could not align all passes. Keep the same lens, include still details and move gradually between heights.',
+    )
+    error.code = 'PASS_ALIGNMENT'
+    throw error
   }
   const files = views.map((v, i) => ({ name: 'frame-' + i + '.jpg', data: v.blob }))
   stage('Finding details in each photo')
-  const frames = await extractFeatures(files, { workers: 1, signal, onProgress: progress })
-  const descriptors = frames.map((f) => limitFeatures(f).descriptors)
-  stage('Matching nearby views')
+  // Trim each batch before opening more photos to bound peak mobile memory.
+  const frames = []
+  for (let start = 0; start < files.length; start += 48) {
+    const batch = await extractFeatures(files.slice(start, start + 48), {
+      workers: 1,
+      signal,
+      onProgress: (done) => progress(start + done, files.length),
+    })
+    for (const frame of batch) frames.push(limitFeatures(frame, featureLimit))
+  }
+  let evidence = []
+  if (probes.length) {
+    stage('Finding overlap between passes')
+    const small = frames.map((f) => limitFeatures({ ...f }, 512).descriptors.slice())
+    evidence = await work(
+      { descriptors: small, pairs: probes },
+      small.map((d) => d.buffer),
+    )
+  }
+  const descriptors = frames.map((f) => f.descriptors)
+  stage(multiple ? 'Matching views across heights' : 'Matching nearby views')
   const matches = await work(
-    { descriptors },
+    { descriptors, pairs: candidatePairs(views, evidence) },
     descriptors.map((d) => d.buffer),
   )
-  if (matches.length < 8) throw Error(retry)
+  if (matches.length < 8) failedAlignment()
   stage('Estimating the camera path', true)
   const names = files.map((f) => f.name)
-  // A weak connection can split the reconstruction. Reuse the extracted
-  // features and try a more local set of pairs before asking for a retake.
-  const n = frames.length
-  for (const [attempt, window] of [5, 4, 3].entries()) {
-    if (attempt) stage('Checking camera alignment', true)
-    const subset = matches.filter(({ a, b }) => Math.min(b - a, n - b + a) <= window)
+  // Narrow the within-pass window on retries, without dropping the links
+  // between different heights. Reuse the original SIFT matches.
+  for (const window of [5, 4, 3]) {
+    let subset = matches
+    if (window < 5) {
+      stage('Checking camera alignment', true)
+      const keys = new Set(candidatePairs(views, evidence, window).map(({ a, b }) => a * views.length + b))
+      subset = matches.filter(({ a, b }) => keys.has(a * views.length + b))
+    }
     try {
       const { camera, images, points } = await reconstruct(names, frames, subset, { signal, seed: 0 })
-      locate(views, { camera, images })
+      const { chosen } = locate(views, { camera, images })
+      if (multiple && !coversPasses(views, images, chosen)) continue
       return { camera, images, points }
     } catch (error) {
       if (error.message !== retry && !error.message.startsWith('COLMAP:')) throw error
     }
   }
-  throw Error(retry)
+  failedAlignment()
 }

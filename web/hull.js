@@ -1,4 +1,4 @@
-import { refineTop } from './surface.js'
+import { refineTop, refineUnderside } from './surface.js'
 
 // The printed mat is the XY plane. Positions and distances are in millimeters.
 // Back-project a silhouette's bounding rectangle, including a one-pixel
@@ -360,7 +360,7 @@ function contour(field, { w, h, slice, dx, dz }) {
 
 export function carve(
   views,
-  { radius, height, resolution, tolerance = 0, adaptive = false, surface },
+  { radius, height, resolution, tolerance = 0, adaptive = false, surface, underside },
   progress = () => {},
 ) {
   if (!Number.isInteger(tolerance) || tolerance < 0 || tolerance >= views.length) {
@@ -379,14 +379,16 @@ export function carve(
     progress(i + 1, total)
   }
   const raw = layers.pop()
-  const refined = refineTop(raw,grid,surface)
-  const field = smooth(raw, grid)
   layers.length = 0
+  const refined = refineTop(raw, grid, surface)
+  const refinedBelow = refineUnderside(raw, grid, underside)
+  const field = smooth(raw, grid)
   solid(field, grid)
   progress(total - 1, total)
   const mesh = contour(field, grid)
   progress(total, total)
   if (refined) mesh.refined = true
+  if (refinedBelow) mesh.refinedBelow = true
   return mesh
 }
 

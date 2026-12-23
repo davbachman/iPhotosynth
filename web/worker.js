@@ -4,15 +4,7 @@ import { scanFrame } from './orbit.js'
 import { foreground } from './foreground.js'
 import { matchPair } from './sift.js'
 
-// Neighbors in capture order overlap most. Include the join at the end of the lap.
-function matchLap(frames) {
-  const pairs = []
-  const n = frames.length
-  for (let a = 0; a < n; a++) {
-    for (let b = a + 1; b < n; b++) {
-      if (Math.min(b - a, n - b + a) <= 5) pairs.push({ a, b })
-    }
-  }
+function matchLap(frames, pairs) {
   const matches = []
   for (const [i, { a, b }] of pairs.entries()) {
     const { ia, ib } = matchPair(frames[a], frames[b])
@@ -25,13 +17,13 @@ function matchLap(frames) {
 self.onmessage = ({ data }) => {
   try {
     if (data.descriptors) {
-      self.postMessage({ result: matchLap(data.descriptors) })
+      self.postMessage({ result: matchLap(data.descriptors, data.pairs) })
     } else if (data.mode === 'free') {
       const { width, height } = data.image
       const mask = foreground(data.image, { subject: data.subject })
       self.postMessage({ result: { width, height, mask, free: true } }, [mask.buffer])
     } else if (data.angles) {
-      const result = scanFrame(data.image, data.angles)
+      const result = scanFrame(data.image, data.angles, data.trackOnly)
       self.postMessage({ result }, result.view ? [result.view.mask.buffer] : [])
     } else if (data.image) {
       const result = analyze(data.image, data.mode, data.index, data.count)

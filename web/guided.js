@@ -2,7 +2,8 @@ import { drawCoverage, liveSupported } from './camera.js'
 import { frameReader } from './photos.js'
 import { guidance, orientationPose, estimateFrame } from './live-geometry.js'
 import { liveOverlay } from './live-overlay.js'
-import { distance } from './orbit.js'
+import { heights, heightBand, perPass, newDirection } from './passes.js'
+import { previewMesh } from './preview.js'
 
 const el = (id) => document.getElementById(id)
 export const canGuide = liveSupported && !!window.DeviceOrientationEvent
@@ -32,25 +33,7 @@ function changed(a, b) {
   return delta / a.length > 3
 }
 
-// A small copy keeps preview intersections cheap while the original masks
-// and camera frames remain available for full photogrammetry.
-function miniature({ width, height, mask, P }) {
-  const w = Math.round((144 * width) / Math.max(width, height))
-  const h = Math.round((144 * height) / Math.max(width, height))
-  const small = new Uint8Array(w * h)
-  for (let y = 0; y < h; y++) {
-    const row = width * Math.floor(((y + 0.5) * height) / h)
-    for (let x = 0; x < w; x++) small[y * w + x] = mask[row + Math.floor(((x + 0.5) * width) / w)]
-  }
-  return {
-    width: w,
-    height: h,
-    mask: small,
-    P: P.map((v, i) => (i < 4 ? (v * w) / width : i < 8 ? (v * h) / height : v)),
-  }
-}
-
-export function guidedScan({ views, work, interrupt, save, update, clear, warning, remaining }) {
+export function guidedScan({ views, work, interrupt, save, update, rollback, warning, remaining }) {
   const dialog = el('guided')
   const video = el('guided-video')
   const canvas = el('overlay')
@@ -79,11 +62,12 @@ export function guidedScan({ views, work, interrupt, save, update, clear, warnin
     s.overlay.dispose()
     interrupt()
     dialog.close()
-    if (discard && views.length) clear()
+    if (discard) rollback(s.initial)
     else update()
   }
   function cancel() {
-    if (!views.length || confirm('Discard all views from this live scan?')) end(true)
+    if (views.length === current.initial || confirm('Discard the views taken since opening this camera?'))
+      end(true)
   }
   el('cancel-live').onclick = cancel
   dialog.oncancel = (e) => {
@@ -102,7 +86,7 @@ export function guidedScan({ views, work, interrupt, save, update, clear, warnin
     s.paused = !s.paused
     s.revision++
     pause.textContent = s.paused ? 'Resume' : 'Pause'
-    if (s.paused) hint.textContent = 'Capture paused. Resume from the same position.'
+    if (s.paused) hint.textContent = 'Paused. Tap a petal to change color for the next views.'
   }
   start.onclick = () => {
     const s = current
@@ -121,7 +105,7 @@ export function guidedScan({ views, work, interrupt, save, update, clear, warnin
   }
   video.onclick = (event) => {
     const s = current
-    if (!s?.image || s.started) return
+    if (!s?.image || (s.started && !s.paused)) return
     const box = video.getBoundingClientRect()
     const { width, height, data } = s.image
     const x = Math.floor((width * (event.clientX - box.left)) / box.width)
@@ -133,8 +117,19 @@ export function guidedScan({ views, work, interrupt, save, update, clear, warnin
   }
 
   function directions(s, pose, message) {
-    const info = guidance(views, pose)
-    drawCoverage(ring, views, 36, pose?.azimuth)
+    const pass = s.band ?? 0
+    const group = views.filter((v) => v.pass === pass)
+    const info = guidance(group, pose, pass)
+    const complete = []
+    for (const [i, label] of heights.entries()) {
+      const subset = views.filter((v) => v.pass === i)
+      complete[i] = guidance(subset, pose, i).complete
+      const item = el('band-' + i)
+      item.textContent = label + ' ' + subset.length + (complete[i] ? ' ✓' : '')
+      item.classList.toggle('current', pass === i)
+      item.setAttribute('aria-current', String(pass === i))
+    }
+    drawCoverage(ring, group, 36, pose?.azimuth)
     if (info.target !== null) {
       const a = ((90 - info.target) * Math.PI) / 180
       ring.insertAdjacentHTML(
@@ -148,14 +143,26 @@ export function guidedScan({ views, work, interrupt, save, update, clear, warnin
     }
     el('guided-count').textContent =
       views.length + (views.length === 1 ? ' view' : ' views') + (info.complete ? ' · Lap covered' : '')
-    const suggestion = info.hint.replace('Lap covered. ', '')
+    let suggestion = info.hint
+    if (!info.complete && group.length >= perPass)
+      suggestion = 'Height full. Change height or tap Done to review.'
+    else if (info.complete) {
+      if (complete.every(Boolean)) suggestion = 'All three heights covered. Tap Done to review.'
+      else if (!complete[0]) suggestion = 'Move level with the bloom for the side pass.'
+      else if (!complete[1]) suggestion = 'Raise the phone slowly. Aim down 40° for the top or tap Done.'
+      else suggestion = 'Lower the phone slowly. Aim up 7° from below or tap Done.'
+    }
     if (!s.paused)
       hint.textContent =
         message || (s.started ? suggestion : 'Tap the subject to pick its color, then start.')
     if (s.started) {
-      badge.textContent = Number(canvas.dataset.views) > 0 ? 'Estimated shape' : 'Capturing outlines'
-      el('legend').hidden = !Number(canvas.dataset.views)
+      badge.textContent =
+        (Number(canvas.dataset.views) > 0 ? 'Estimated shape' : 'Capturing outlines') +
+        (pose
+          ? ' · ' + Math.round(Math.abs(pose.elevation)) + '° ' + (pose.elevation < 0 ? 'up' : 'down')
+          : '')
     }
+    el('legend').hidden = !Number(canvas.dataset.views)
     finish.disabled = !views.length
     if (!remaining()) {
       hint.textContent = 'Capture full. Tap Done to review your scan.'
@@ -179,38 +186,35 @@ export function guidedScan({ views, work, interrupt, save, update, clear, warnin
     if (video.readyState < 2 || video.currentTime === s.lastFrame) return
     s.lastFrame = video.currentTime
     const image = s.reader.sample(video, 'free')
-    if (!s.started) s.image = image
+    s.band = heightBand(pose.elevation, s.band)
+    const pass = s.band
+    if (!s.started || s.paused) s.image = image
     const { gray, detail } = visualSample(image)
     const result = await work(
       { mode: 'free', subject: s.subject, image },
-      s.started ? [image.data.buffer] : [],
+      s.started && !s.paused ? [image.data.buffer] : [],
     )
     if (!active()) return
     const estimate = estimateFrame(result, pose)
-    const view = { ...result, ...estimate, subject: s.subject }
+    const view = { ...result, ...estimate, subject: s.subject, pass, live: true }
     const first = views[0]
     let message = estimate.hint
     if (first && (first.width !== view.width || first.height !== view.height))
       message = 'Return the phone to its original orientation.'
-    else if (pose.elevation < 0 || pose.elevation > 70)
-      message = 'Aim slightly down and keep the sides in view.'
+    else if (pose.elevation < -72 || pose.elevation > 82)
+      message = 'Tilt toward the sides so the phone can track your direction.'
     else if (detail < 1.25) message = 'Hold steady and wait for focus.'
     start.disabled = !!message
-    const fresh = !views.some(
-      (v) => distance(v.azimuth, pose.azimuth) < 8 && Math.abs(v.elevation - pose.elevation) < 15,
-    )
+    const group = views.filter((v) => v.pass === pass)
+    const fresh = newDirection(group, pose)
     if (active() && s.started && !s.paused && remaining() && !message && fresh && changed(gray, s.previous)) {
       const photo = await s.reader.encode()
       if (!active()) return
       save(view, photo)
       s.previous = gray
-      s.small.push(miniature(view))
       if (views.length >= 4) {
         try {
-          const mesh = await work({
-            views: s.small,
-            options: { radius: 55, height: 110, resolution: 36, tolerance: Math.floor(views.length / 9) },
-          })
+          const mesh = await previewMesh(views, work)
           if (!active()) return
           s.overlay.setMesh(mesh)
           canvas.dataset.views = String(views.length)
@@ -222,7 +226,7 @@ export function guidedScan({ views, work, interrupt, save, update, clear, warnin
     }
     if (!active()) return
     if (!canvas.hidden) {
-      if (message && !estimate.P) s.overlay.clear()
+      if (!estimate.P) s.overlay.clear()
       else s.overlay.draw(view, views)
     }
     directions(s, pose, message)
@@ -241,9 +245,16 @@ export function guidedScan({ views, work, interrupt, save, update, clear, warnin
     if (s === current) s.timer = setTimeout(() => loop(s), Math.max(12, 120 - (performance.now() - time)))
   }
   return async function open() {
-    if (current || views.length) return
+    if (current || views.some((v) => !v.live)) return
     warning()
-    const s = (current = { reader: frameReader(), overlay: liveOverlay(canvas), small: [], revision: 0 })
+    const s = (current = {
+      reader: frameReader(),
+      overlay: liveOverlay(canvas),
+      initial: views.length,
+      subject: views.at(-1)?.subject,
+      revision: 0,
+    })
+    start.textContent = views.length ? 'Continue scan' : 'Start scan'
     start.disabled = true
     start.hidden = false
     pause.disabled = false
@@ -287,6 +298,21 @@ export function guidedScan({ views, work, interrupt, save, update, clear, warnin
       }
       video.srcObject = stream
       await video.play()
+      if (views.length >= 4) {
+        try {
+          const fitted = views.filter((v) => {
+            // Review may have changed the mask since the previous pass.
+            v.P = estimateFrame(v, v).P
+            return v.P
+          })
+          const mesh = await previewMesh(fitted, work)
+          if (s !== current) return
+          s.overlay.setMesh(mesh)
+          canvas.dataset.views = String(fitted.length)
+        } catch {
+          if (s !== current) return
+        }
+      }
       s.opened = performance.now()
       loop(s)
     } catch {

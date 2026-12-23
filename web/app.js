@@ -6,6 +6,7 @@ import { viewer } from './viewer.js'
 import rabbit from './rabbit.json' with { type: 'json' }
 import { diameter, locate, retry } from './freehand.js'
 import { track } from './tracking.js'
+import { coversPasses } from './pairs.js'
 import { flowerModel, flowerPhoto } from './flower-example.js'
 import { diagram } from './diagram.js'
 import { largestGap, dimensions, turntablePose } from './scan.js'
@@ -13,6 +14,8 @@ import { prepare, editPhoto, decode, overlay } from './photos.js'
 import { toSTL } from './hull.js'
 import { estimateFrame } from './live-geometry.js'
 import { canGuide, guidedScan } from './guided.js'
+import { maxPasses, perPass, passesOf, nextPass, passName } from './passes.js'
+import { previewViews } from './preview.js'
 import { setupOffline } from './offline.js'
 
 const el = (id) => document.getElementById(id)
@@ -32,7 +35,7 @@ let mode = 'mat',
   cancelJob,
   sample = false,
   showMask = true
-const count = () => (mode === 'free' ? 48 : mode === 'mat' ? 32 : Number(el('steps').value))
+const count = () => (mode === 'free' ? maxPasses * perPass : mode === 'mat' ? 32 : Number(el('steps').value))
 const remaining = () => count() - views.length
 const valid = (v) => v.mask.some(Boolean)
 const busy = el('busy')
@@ -72,9 +75,13 @@ function selectMode(method) {
   if (free && canGuide)
     set(
       'free-instructions',
-      'Use Live scan to see an estimated shape as you move. Circle a still subject slowly, with some detailed ground in view. No mat needed.',
+      'Circle the bloom with Live scan. Raise the phone for the top, then aim up from below for the underside. Each pass adds to one model.',
     )
   show('camera', true)
+  show('import', true)
+  el('live-scan').lastElementChild.textContent = 'Live scan'
+  el('from-video').lastElementChild.textContent = 'Choose video'
+  el('import').lastElementChild.textContent = 'Import photos'
   show('pick-subject', free)
   show('surface', free)
   if (free || !liveSupported) el('orbit-video').setAttribute('capture', 'environment')
@@ -167,7 +174,7 @@ function coverage() {
         ? (missing === 1 ? 'One missing outline.' : missing + ' missing outlines.') +
             ' Edit marked views or they’ll be skipped.'
         : ready
-          ? 'Build to track the camera path. The subject should stay still throughout the lap.'
+          ? 'Build to align the photos. Keep the subject still across all passes.'
           : 'Use at least 8 views. A full video gives better coverage.',
     )
     return
@@ -206,9 +213,17 @@ function update() {
   show('review', reviewing)
   show('capture', remaining() > 0 && !result && !sample)
   if (mode === 'free') {
-    show('live-scan', canGuide && !views.length)
-    show('camera', !views.length)
-    show('from-video', !views.length)
+    const live = views[0]?.live
+    const another = !live && nextPass(views) !== undefined
+    show('capture', remaining() > 0 && !result && !sample && (another || (live && canGuide)))
+    show('live-scan', canGuide && (!views.length || live))
+    show('camera', another)
+    show('from-video', another)
+    show('import', another)
+    el('live-scan').lastElementChild.textContent = views.length ? 'Continue live scan' : 'Live scan'
+    el('from-video').lastElementChild.textContent = views.length ? 'Add video' : 'Choose video'
+    el('import').lastElementChild.textContent = views.length ? 'Add photo pass' : 'Import photos'
+    set('capture-label', views.length ? 'Record pass' : 'Record scan')
   }
   show('build-tools', reviewing)
   show('estimate', false)
@@ -219,7 +234,26 @@ function update() {
   show('finish', result)
   if (!reviewing) return
   set('source', (sample ? 'Sample · ' : '') + { mat: 'Scan mat', free: 'Freehand', turn: 'Turntable' }[mode])
-  set('counter', sample ? views.length + ' photos' : views.length + ' / ' + count() + ' photos')
+  set(
+    'counter',
+    sample || mode === 'free' ? views.length + ' photos' : views.length + ' / ' + count() + ' photos',
+  )
+  const passes = passesOf(views)
+  const showPasses = mode === 'free' && !sample && (views[0].live || passes.length > 1)
+  show('pass-bar', showPasses)
+  show('drop-pass', showPasses && passes.length > 1)
+  const groups = el('pass-list')
+  groups.replaceChildren()
+  if (showPasses) {
+    for (const pass of passes) {
+      const group = views.filter((v) => v.pass === pass)
+      const button = document.createElement('button')
+      button.textContent = passName(group[0]) + ' · ' + group.length
+      button.dataset.pass = pass
+      button.onclick = () => select(views.indexOf(group.find(valid) ?? group[0]))
+      groups.append(button)
+    }
+  }
   const strip = el('strip')
   strip.replaceChildren()
   for (const [i, view] of views.entries()) {
@@ -242,7 +276,9 @@ function update() {
   set(
     'hint',
     mode === 'free'
-      ? 'Use Pick color to select a petal across all photos. Edit individual outlines last.'
+      ? !sample && !views[0].live && nextPass(views) !== undefined
+        ? 'Start the next pass at the same height, then move gradually up or down. Keep the same lens and orientation.'
+        : 'Pick color updates all outlines. Edit individual photos last.'
       : sample
         ? 'Rendered test views of the sample rabbit.'
         : mode === 'turn'
@@ -256,6 +292,8 @@ async function select(i) {
   if (picking) pickColor(false)
   selected = i
   const view = views[i]
+  for (const button of el('pass-list').children)
+    button.setAttribute('aria-pressed', Number(button.dataset.pass) === view.pass)
   const strip = el('strip')
   Array.from(strip.children).forEach((b, j) => b.setAttribute('aria-pressed', i === j))
   const chosen = strip.children[i]
@@ -268,7 +306,9 @@ async function select(i) {
     'Photo ' +
       (i + 1) +
       (mode === 'free'
-        ? ''
+        ? view.live || passesOf(views).length > 1
+          ? ' · ' + passName(view)
+          : ''
         : view.markers
           ? ' · ' + view.markers + ' markers'
           : ' · ' + (i * 360) / count() + '°'),
@@ -384,14 +424,33 @@ el('remove').onclick = () => {
   else update()
 }
 
-async function addPhoto(source) {
+function rollback(initial) {
+  for (const v of views.splice(initial)) URL.revokeObjectURL(v.url)
+  alignment = null
+  selected = Math.max(0, views.length - 1)
+  if (!views.length) clear()
+  else update()
+}
+el('drop-pass').onclick = () => {
+  const view = views[selected]
+  if (!confirm('Remove all photos from ' + passName(view) + '? The other views will stay.')) return
+  for (let i = views.length - 1; i >= 0; i--) {
+    if (views[i].pass === view.pass) URL.revokeObjectURL(views.splice(i, 1)[0].url)
+  }
+  alignment = null
+  selected = Math.max(0, views.findIndex(valid))
+  warning()
+  update()
+}
+
+async function addPhoto(source, pass = 0) {
   const { image, blob, thumb } = await prepare(source, mode)
   if (canceled) return
   if (mode === 'free' && views.length && (views[0].width !== image.width || views[0].height !== image.height))
     throw Error('Use a single orientation and aspect ratio for all photos.')
   const view = await work({ image, subject, index: views.length, mode, count: count() }, [image.data.buffer])
   if (canceled) return
-  save(view, { blob, thumb })
+  save({ ...view, pass }, { blob, thumb })
 }
 function save(view, { blob, thumb }) {
   selected = views.length
@@ -402,13 +461,15 @@ function save(view, { blob, thumb }) {
 async function collect(files, example = false) {
   start(example ? 'Preparing sample' : 'Reading photos')
   const failures = []
+  const pass = mode === 'free' ? nextPass(views) : 0
+  const initial = views.length
   const n = example
     ? mode === 'free'
       ? 36
       : mode === 'mat'
         ? 16
         : count()
-    : Math.min(files.length, remaining())
+    : Math.min(files.length, mode === 'free' ? perPass : remaining())
   try {
     if (example) sample = true
     const render = example && mode !== 'free' ? (await import('./example.js')).examplePhoto : null
@@ -420,7 +481,7 @@ async function collect(files, example = false) {
           : mode === 'free'
             ? flowerPhoto(i, n)
             : render(i, n, mode === 'mat')
-        await addPhoto(source)
+        await addPhoto(source, pass)
       } catch (e) {
         if (canceled) break
         failures.push(e.message)
@@ -429,6 +490,7 @@ async function collect(files, example = false) {
       progress(i + 1, n)
     }
     if (example && (canceled || failures.length)) clear()
+    else if (mode === 'free' && canceled) rollback(initial)
   } catch (e) {
     if (example) clear()
     failures.push(e.message)
@@ -441,7 +503,7 @@ async function collect(files, example = false) {
       (mode === 'turn' ? 'Stopped at the first unreadable angle. ' : failures.length + ' skipped. ') +
         failures[0],
     )
-  else if (!example && files.length > n) warning('Only the first ' + n + ' selected photos fit in this scan.')
+  else if (!example && files.length > n) warning('Only the first ' + n + ' selected photos fit in this pass.')
 }
 el('files').onchange = el('native').onchange = (e) => {
   const files = [...e.target.files]
@@ -462,7 +524,7 @@ const openCamera = installCamera({
   update,
   warning,
 })
-el('live-scan').onclick = guidedScan({ views, work, interrupt, save, update, clear, warning, remaining })
+el('live-scan').onclick = guidedScan({ views, work, interrupt, save, update, rollback, warning, remaining })
 el('from-video').onclick = () => el('saved-video').click()
 el('camera').onclick = () => {
   warning()
@@ -478,6 +540,8 @@ el('saved-video').onchange = el('orbit-video').onchange = async (e) => {
   e.target.value = ''
   if (!file || mode === 'turn' || !remaining()) return
   const free = mode === 'free'
+  const pass = free ? nextPass(views) : 0
+  if (pass === undefined) return
   start(free ? 'Selecting frames' : 'Finding clear views')
   const reader = free ? null : orbitReader({ views, work, save })
   controller = new AbortController()
@@ -488,12 +552,12 @@ el('saved-video').onchange = el('orbit-video').onchange = async (e) => {
   try {
     await sampleClip(file, {
       signal: controller.signal,
-      samples: free ? count() : undefined,
+      samples: free ? perPass : undefined,
       async onFrame(video, time, duration) {
         if (free) {
-          await addPhoto(video)
+          await addPhoto(video, pass)
           progress(time, duration)
-          set('clip-status', views.length + ' of ' + count() + ' frames')
+          set('clip-status', views.length - initial + ' of ' + perPass + ' frames')
           return !remaining()
         }
         const candidate = await reader.inspect(video, () => !canceled)
@@ -510,7 +574,7 @@ el('saved-video').onchange = el('orbit-video').onchange = async (e) => {
   } catch (error) {
     issue = error.message
   } finally {
-    if (free && (canceled || issue)) clear()
+    if (free && (canceled || issue)) rollback(initial)
     reader?.release()
     controller = null
     show('clip-status', false)
@@ -568,10 +632,10 @@ async function buildModel(estimated) {
     if (estimated) {
       // Only offer this after a failed alignment on a sensor-guided lap.
       // Refit projections to any edited silhouettes before rebuilding.
-      frames = views
-        .map((v) => ({ ...v, ...estimateFrame(v, v) }))
-        .filter((v) => !v.hint)
-        .map(({ P, mask, width, height }) => ({ P, mask, width, height }))
+      const guessed = views.map((v) => ({ ...v, ...estimateFrame(v, v) })).filter((v) => !v.hint)
+      if (passesOf(guessed).length !== passesOf(views).length)
+        throw Error('Check outlines in each pass before building.')
+      frames = previewViews(guessed, 48).map(({ P, mask, width, height }) => ({ P, mask, width, height }))
       if (frames.length < 8) throw Error('Too few complete outlines. Edit the marked views and try again.')
       options.tolerance = Math.floor(frames.length / 9)
     } else if (mode === 'free') {
@@ -581,15 +645,21 @@ async function buildModel(estimated) {
       } catch (error) {
         if (error.name === 'AbortError') throw error
         console.warn(error)
-        if (views.every((v) => v.free && v.P) && largestGap(views).gap <= 70) show('estimate', true)
+        if (views.every((v) => v.live) && largestGap(views).gap <= 70) show('estimate', true)
+        if (error.code === 'PASS_ALIGNMENT') throw error
         throw Error(
           error.message.startsWith('COLMAP:') || error.message === retry
             ? retry
             : 'Could not start camera tracking. Check the connection to the app and try a current Safari or Chrome browser.',
         )
       }
-      const { chosen, surface } = locate(views, alignment)
-      if (el('refine').checked) options.surface = surface
+      const { chosen, surface, underside } = locate(views, alignment)
+      if (!coversPasses(views, alignment.images, chosen))
+        throw Error('Check the outlines in each pass or remove the affected pass and try again.')
+      if (el('refine').checked) {
+        options.surface = surface
+        options.underside = underside
+      }
       frames = chosen.map(({ i, P }) => {
         const { mask, width, height } = views[i]
         return { P, mask, width, height }
@@ -618,16 +688,23 @@ async function buildModel(estimated) {
       mode === 'free'
         ? 'Built from ' +
             frames.length +
-            ' angles. Thin petals and gaps can merge. Check the shape and supports in your slicer.'
+            ' angles' +
+            (passesOf(views).length > 1 ? ' across ' + passesOf(views).length + ' passes' : '') +
+            '. Thin petals and gaps can merge. Check the shape and supports in your slicer.'
         : 'Check the base, supports and dimensions in your slicer. Hidden recesses can fill in.',
     )
     if (estimated)
       set(
         'quality-note',
-        'Approximate shape based on phone orientation and outlines. Camera alignment failed. Check proportions carefully before printing.',
+        'Approximate shape from ' +
+          frames.length +
+          ' views using phone orientation and outlines. Camera alignment failed. Check proportions carefully before printing.',
       )
-    if (mesh.refined)
-      set('quality-note', 'Top refined from tracked points. ' + el('quality-note').textContent)
+    if (mesh.refined || mesh.refinedBelow) {
+      const side =
+        mesh.refined && mesh.refinedBelow ? 'Top and underside' : mesh.refined ? 'Top' : 'Underside'
+      set('quality-note', side + ' refined from tracked points. ' + el('quality-note').textContent)
+    }
     show('share', !!navigator.canShare?.({ files: [new File(['test'], 'test.stl', { type: 'model/stl' })] }))
     show('axis', mode === 'free')
     show('show-height', mode === 'free')

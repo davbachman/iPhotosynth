@@ -1,5 +1,8 @@
 import { completeOrbit, distance } from './orbit.js'
 import { frameReader, prepare } from './photos.js'
+import { turntablePose } from './scan.js'
+import { liveOverlay } from './live-overlay.js'
+import { previewMesh } from './preview.js'
 
 const el = (id) => document.getElementById(id)
 export const liveSupported = window.isSecureContext && !!navigator.mediaDevices?.getUserMedia
@@ -24,10 +27,10 @@ export function drawCoverage(svg, views, ticks, current) {
 // the matching, frozen canvas only if it contributes a usable new angle.
 export function orbitReader({ views, work, save }) {
   const reader = frameReader()
-  async function inspect(video, active) {
+  async function inspect(video, active, trackOnly = false) {
     const image = reader.sample(video)
-    const angles = views.map((v) => v.azimuth)
-    const candidate = await work({ image, angles }, [image.data.buffer])
+    const angles = trackOnly ? [] : views.map((v) => v.azimuth)
+    const candidate = await work({ image, angles, trackOnly }, [image.data.buffer])
     if (candidate.view && active()) {
       const photo = await reader.encode()
       if (active()) save(candidate.view, photo)
@@ -43,6 +46,9 @@ export function installCamera({ views, mode, remaining, count, work, interrupt, 
   const shutter = el('shutter'),
     pause = el('pause-camera'),
     feedback = el('saved')
+  const canvas = el('camera-overlay'),
+    legend = el('camera-legend'),
+    toggle = el('toggle-camera-model')
   let session
 
   function stop() {
@@ -53,6 +59,7 @@ export function installCamera({ views, mode, remaining, count, work, interrupt, 
     clearTimeout(old.flash)
     if (old.processing) interrupt()
     old.reader.release()
+    old.overlay.dispose()
     old.stream?.getTracks().forEach((track) => track.stop())
     video.srcObject = null
     update()
@@ -69,8 +76,56 @@ export function installCamera({ views, mode, remaining, count, work, interrupt, 
     if (document.hidden && dialog.open) close()
   })
   new ResizeObserver(() => {
-    el('guide-lines').style.height = Math.min(video.clientWidth, video.clientHeight) + 'px'
+    const size = Math.min(video.clientWidth, video.clientHeight)
+    el('guide-lines').style.height = size + 'px'
+    // frameReader crops only the turntable mode to the center square.
+    canvas.style.width = (session?.mat ? video.clientWidth : size) + 'px'
+    canvas.style.height = (session?.mat ? video.clientHeight : size) + 'px'
   }).observe(video)
+
+  function draw(s) {
+    if (canvas.hidden) return
+    if (!s.projection || !s.meshSize) return s.overlay.clear()
+    s.overlay.draw(s.projection, views)
+  }
+
+  toggle.onclick = () => {
+    canvas.hidden = !canvas.hidden
+    toggle.setAttribute('aria-pressed', !canvas.hidden)
+    toggle.textContent = canvas.hidden ? 'Show model' : 'Hide model'
+    draw(session)
+    if (!session.mat && !session.complete) status()
+  }
+
+  // A turntable has no markers. Show a target for the next fixed step,
+  // rather than pretending to track the angle while the object rotates.
+  function target() {
+    if (!views.length) return null
+    const width = views[0].width
+    const index = Math.min(views.length, count() - 1)
+    return { ...turntablePose(index, count(), width), width, height: width }
+  }
+
+  async function rebuild(s) {
+    if (views.length < 3) return
+    try {
+      const mesh = await previewMesh(views, work)
+      if (session !== s || !mesh) return
+      s.overlay.setMesh(mesh)
+      s.meshSize = views.length
+      canvas.dataset.views = String(s.meshSize)
+      legend.hidden = false
+    } catch {
+      // Early silhouettes may not yet overlap. Retain the last useful
+      // preview and try again when a new camera position is available.
+    }
+  }
+
+  function controls(s) {
+    const locked = !s.ready || s.complete || s.pending || s.saving
+    pause.disabled = !!locked
+    shutter.disabled = !!locked || !remaining()
+  }
 
   function status(message, angle) {
     const mat = mode() === 'mat'
@@ -85,24 +140,27 @@ export function installCamera({ views, mode, remaining, count, work, interrupt, 
         ? auto
           ? 'Walk slowly. Keep three markers in view.'
           : 'Tap the shutter or resume auto scan.'
-        : (views.length ? 'Rotate ' + 360 / count() + '° clockwise. ' : '') + 'Center the rotation axis.')
+        : (views.length ? 'Rotate ' + 360 / count() + '° clockwise. ' : '') +
+          (session.meshSize && !canvas.hidden ? 'Match the next angle shown.' : 'Center the rotation axis.'))
     if (el('camera-hint').textContent !== hint) el('camera-hint').textContent = hint
-    el('live-ring').hidden = !mat
+    el('live-ring').toggleAttribute('hidden', !mat)
     if (mat) drawCoverage(el('live-ring'), views, 24, angle)
     pause.hidden = !mat
-    pause.disabled = !session.ready || (!auto && session.processing)
     pause.textContent = auto ? 'Pause auto scan' : 'Resume auto scan'
     shutter.hidden = auto
-    shutter.disabled = !session.ready || session.processing || !remaining()
+    controls(session)
   }
 
   function schedule(s, delay = 0) {
     clearTimeout(s.timer)
-    s.timer = setTimeout(() => capture(s, true), delay)
+    if (s.complete || s.processing) return
+    if (s.pending || s.auto || (s.mat && s.meshSize)) s.timer = setTimeout(() => capture(s), delay)
   }
-  async function capture(s, automatic) {
-    if (session !== s || s.auto !== automatic || s.processing || !remaining()) return
-    if (automatic && (video.readyState < 2 || video.currentTime === s.lastFrame)) {
+  async function capture(s) {
+    if (session !== s || s.processing || !remaining()) return
+    const automatic = s.auto
+    const manual = !!s.pending
+    if (!manual && (video.readyState < 2 || video.currentTime === s.lastFrame)) {
       schedule(s, 100)
       return
     }
@@ -111,15 +169,22 @@ export function installCamera({ views, mode, remaining, count, work, interrupt, 
     const active = () => session === s && dialog.open && revision === s.revision
     const start = performance.now()
     s.processing = true
-    shutter.disabled = true
-    if (!automatic) pause.disabled = true
+    s.pending = false
+    s.saving = manual
+    controls(s)
     try {
       let hint, azimuth
-      if (automatic) {
-        const frame = await s.reader.inspect(video, active)
+      if (!manual) {
+        const frame = await s.reader.inspect(video, active, !automatic)
         if (!active()) return
+        s.projection = frame.pose
         hint = frame.hint
         azimuth = frame.azimuth
+        if (!automatic) {
+          draw(s)
+          status(hint, azimuth)
+          return
+        }
       } else {
         const { image, ...photo } = await prepare(video, mode())
         if (!active()) return
@@ -128,6 +193,8 @@ export function installCamera({ views, mode, remaining, count, work, interrupt, 
         ])
         if (!active()) return
         save(view, photo)
+        s.projection = s.mat ? view : target()
+        azimuth = view.azimuth
       }
       if (!hint) {
         feedback.hidden = false
@@ -135,45 +202,68 @@ export function installCamera({ views, mode, remaining, count, work, interrupt, 
         s.flash = setTimeout(() => {
           feedback.hidden = true
         }, 650)
-        if (!remaining() || (automatic && completeOrbit(views))) {
-          close()
-          return
-        }
+        await rebuild(s)
+        if (!active()) return
+      }
+      draw(s)
+      if (!hint && (!remaining() || (automatic && completeOrbit(views)))) {
+        s.complete = true
+        status('Lap complete. Opening photo review…', azimuth)
+        s.timer = setTimeout(close, 800)
+        return
       }
       status(hint, azimuth)
     } catch (error) {
       if (!active()) return
       if (automatic) s.auto = false
+      if (s.mat) {
+        s.projection = null
+        s.overlay.clear()
+      }
       status(error.message)
     } finally {
       s.processing = false
+      s.saving = false
       if (session === s) {
-        shutter.disabled = !remaining()
-        pause.disabled = false
-        if (s.auto) schedule(s, Math.max(40, 200 - (performance.now() - start)))
+        controls(s)
+        if (!s.complete) schedule(s, s.pending ? 0 : Math.max(40, 200 - (performance.now() - start)))
       }
     }
   }
 
-  shutter.onclick = () => capture(session, false)
+  shutter.onclick = () => {
+    // The worker may be tracking the mat while auto capture is paused.
+    // Finish that request before sending a manual shot to the same worker.
+    session.pending = true
+    controls(session)
+    schedule(session)
+  }
   pause.onclick = () => {
     const s = session
     s.revision++
     clearTimeout(s.timer)
     s.auto = !s.auto
     status()
-    if (s.auto && !s.processing) schedule(s)
+    schedule(s)
   }
 
   return async function openCamera() {
     if (session) return
     const s = (session = {
       reader: orbitReader({ views, work, save }),
+      overlay: liveOverlay(canvas),
+      mat: mode() === 'mat',
       auto: mode() === 'mat',
       revision: 0,
       ready: false,
       processing: false,
     })
+    dialog.classList.toggle('turn', !s.mat)
+    canvas.hidden = false
+    canvas.dataset.views = '0'
+    legend.hidden = true
+    toggle.setAttribute('aria-pressed', 'true')
+    toggle.textContent = 'Hide model'
     feedback.hidden = true
     el('guide-lines').hidden = mode() === 'mat'
     status('Opening camera…')
@@ -197,6 +287,16 @@ export function installCamera({ views, mode, remaining, count, work, interrupt, 
       video.srcObject = stream
       await video.play()
       if (s !== session || !dialog.open) return
+      if (views.length >= 3) {
+        s.processing = true
+        await rebuild(s)
+        if (s !== session || !dialog.open) return
+        s.processing = false
+        if (!s.mat) {
+          s.projection = target()
+          draw(s)
+        }
+      }
       s.ready = true
       status()
       if (s.auto) schedule(s)

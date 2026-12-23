@@ -3,11 +3,13 @@
 import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
 import { chromium, webkit } from 'playwright'
+import { diameter } from '../web/freehand.js'
 
 const url = new URL(process.env.SCANNER_URL || 'http://127.0.0.1:4178/')
 url.hash = 'free'
 const out = 'output/playwright'
 await mkdir(out, { recursive: true })
+const passes = process.argv.includes('--passes')
 const garden = await readFile('web/flower-example.js', 'utf8')
 
 async function check(type) {
@@ -49,10 +51,18 @@ async function check(type) {
       const moduleURL = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
       const { flowerPhoto } = await import(moduleURL)
       URL.revokeObjectURL(moduleURL)
-      const frames = Array.from({ length: 36 }, (_, i) => {
-        const { data, width, height } = flowerPhoto(i, 36)
-        return new ImageData(data, width, height)
-      })
+      let elevation = 24
+      const generate = () =>
+        Array.from({ length: 36 }, (_, i) => {
+          const { data, width, height } = flowerPhoto(i, 36, undefined, elevation)
+          return new ImageData(data, width, height)
+        })
+      let frames = generate()
+      window.changeHeight = (e) => {
+        elevation = e
+        frames = generate()
+        window.frame = 0
+      }
       const canvas = document.createElement('canvas')
       canvas.width = frames[0].width
       canvas.height = frames[0].height
@@ -62,7 +72,12 @@ async function check(type) {
       window.cameraTimer = setInterval(() => {
         ctx.putImageData(frames[window.frame % 36], 0, 0)
         const event = new DeviceOrientationEvent('deviceorientation')
-        Object.assign(event, { alpha: (360 - 10 * window.frame) % 360, beta: 66, gamma: 0, absolute: false })
+        Object.assign(event, {
+          alpha: (360 - 10 * window.frame) % 360,
+          beta: 90 - elevation,
+          gamma: 0,
+          absolute: false,
+        })
         window.dispatchEvent(event)
       }, 50)
     }, garden)
@@ -84,6 +99,7 @@ async function check(type) {
       await page.locator('#guided').waitFor({ state: 'hidden' })
       await page.waitForFunction(() => window.streams.length && window.streams.every((s) => !s.active))
     }
+    if (passes) await page.evaluate(() => window.changeHeight(16))
     await start()
     await page.click('#cancel-live')
     await stopped()
@@ -130,11 +146,113 @@ async function check(type) {
     await move(36)
     await page.waitForFunction(() => /lap covered/i.test(document.querySelector('#guided-count').textContent))
     await shot('complete')
+    if (!passes) {
+      for (const [width, height] of [
+        [320, 568],
+        [844, 390],
+        [390, 844],
+      ]) {
+        await page.setViewportSize({ width, height })
+        await page.waitForTimeout(180)
+        const fits = await page
+          .locator('#guided')
+          .evaluate((el) => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1)
+        if (!fits) await shot('layout-' + width)
+        assert.ok(fits, 'Live scan controls should fit at ' + width + '×' + height)
+      }
+    }
     assert.equal(await count(), 36)
+    if (passes) {
+      for (const [band, elevation] of [
+        [1, 42],
+        [2, -12],
+      ]) {
+        if (band === 2) {
+          await page.click('#finish-live')
+          await stopped()
+          await start()
+          await page.click('#start-live')
+        }
+        // Follow the guidance to change height gradually without stopping
+        // the orbit. These intermediate views link visual features across laps.
+        await page.evaluate((e) => window.changeHeight(e), band === 1 ? 29 : 3)
+        const before = 36 * band + 5 * (band - 1)
+        await waitForCount(before + 1)
+        for (let i = 1; i < 5; i++) {
+          await move(i)
+          await waitForCount(before + 1 + i)
+        }
+        await page.evaluate((e) => window.changeHeight(e), elevation)
+        await waitForCount(41 * band + 1)
+        await page.waitForSelector('#band-' + band + '.current')
+        assert.equal(await page.textContent('#guided-ring text'), '1')
+        await shot('height-' + band)
+        for (let i = 1; i < 36; i++) {
+          await move(i)
+          await waitForCount(41 * band + i + 1)
+        }
+        assert.match(await page.textContent('#band-' + band), /36 ✓/)
+        assert.equal(await page.getAttribute('#overlay', 'data-views'), String(41 * band + 36))
+        console.log(id, 'captured', 41 * band + 36, 'views')
+      }
+      await shot('all')
+    }
     await page.click('#finish-live')
     await stopped()
     await page.waitForSelector('#build:enabled')
-    assert.equal(await page.locator('#strip button').count(), 36)
+    assert.equal(await page.locator('#strip button').count(), passes ? 118 : 36)
+    if (passes) {
+      assert.deepEqual(await page.locator('#pass-list button').allTextContents(), [
+        'Side · 46',
+        'Top · 36',
+        'Below · 36',
+      ])
+      await page.click('[data-pass="1"]')
+      assert.match(await page.textContent('#frame-label'), /42 · Top/)
+      await page.waitForSelector('[data-pass="1"][aria-pressed="true"]')
+      await shot('review')
+      page.on('console', (m) => {
+        if (m.text().startsWith('build:')) console.log(id, new Date().toISOString(), m.text())
+      })
+      await page.evaluate(() =>
+        new MutationObserver(() =>
+          console.log('build: ' + document.getElementById('task').textContent),
+        ).observe(document.getElementById('task'), { childList: true }),
+      )
+      await page.click('#build')
+      await page.locator('#busy').waitFor({ state: 'hidden', timeout: 360000 })
+      console.log(id, await page.textContent('#quality-note'), await page.textContent('#error'))
+      assert.match(await page.textContent('#quality-note'), /across 3 passes/)
+      assert.equal(await page.textContent('#error'), '')
+      await page.fill('#height', '94')
+      const saved = page.waitForEvent('download')
+      await page.click('#save')
+      const stl = await readFile(await (await saved).path())
+      assert.ok(stl.readUInt32LE(80) > 1000)
+      assert.equal(stl.length, 84 + 50 * stl.readUInt32LE(80))
+      const vertices = new Float32Array(9 * stl.readUInt32LE(80))
+      for (let i = 0; i < vertices.length; i++)
+        vertices[i] = stl.readFloatLE(96 + 50 * Math.floor(i / 9) + 4 * (i % 9))
+      assert.ok(Math.abs(diameter(vertices) - 94) < 0.001)
+      await shot('three-pass-stl')
+      await page.click('#back')
+      await page.click('[data-pass="1"]')
+      page.once('dialog', (d) => d.accept())
+      await page.click('#drop-pass')
+      assert.equal(await page.locator('#strip button').count(), 82)
+      assert.deepEqual(await page.locator('#pass-list button').allTextContents(), ['Side · 46', 'Below · 36'])
+    }
+    if (!passes) {
+      await start()
+      await page.click('#start-live')
+      await page.evaluate(() => window.changeHeight(-12))
+      await waitForCount(37)
+      page.once('dialog', (d) => d.accept())
+      await page.click('#cancel-live')
+      await stopped()
+      assert.equal(await page.locator('#strip button').count(), 36)
+      assert.deepEqual(await page.locator('#pass-list button').allTextContents(), ['Side · 36'])
+    }
     assert.equal(await page.textContent('#error'), '')
     assert.deepEqual(errors, [])
     console.log(id, 'offline live scan, cancel, stationary hold, preview, pause, full lap and cleanup passed')

@@ -172,13 +172,13 @@ export function flowerModel() {
   for (let i = first; i < vertices.length; i += 6) {
     positions.set(vertices.subarray(i, i + 3), (i - first) / 2)
   }
-  const indices = faces.subarray(bloomStart).map(v => (v - first) / 6)
+  const indices = faces.subarray(bloomStart).map((v) => (v - first) / 6)
   return { positions, indices, doubleSided: true }
 }
 
 // Small CPU rasterizer so the example works in workers and in Node.
 // Optional per-pixel labels are used for testing, never for reconstruction.
-export function flowerPhoto(index, count, labels) {
+export function flowerPhoto(index, count, labels, elevation = 24) {
   scene ??= garden()
   const { vertices, faces, stemStart, bloomStart } = scene
   const data = new Uint8ClampedArray(side * side * 4)
@@ -188,8 +188,8 @@ export function flowerPhoto(index, count, labels) {
   const a = -Math.PI / 2 - (tau * index) / count
   const c = cos(a),
     s = sin(a),
-    ca = cos(tau / 15),
-    sa = sin(tau / 15)
+    ca = cos((tau * elevation) / 360),
+    sa = sin((tau * elevation) / 360)
   const points = new Float32Array(vertices.length / 2)
   for (let p = 0; p < vertices.length; p += 6) {
     const x = vertices[p],

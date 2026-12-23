@@ -44,6 +44,35 @@ function offset(point, { center, ray, span }, focal) {
   return (v.addScaledVector(ray, -d).length() * focal) / (d * span)
 }
 
+// Sample directions on the sphere. Two passes through the same azimuth
+// can constrain opposite sides of a petal. At steep elevations neighboring
+// headings, on the other hand, are almost the same photograph.
+function spacedViews(poses, directions) {
+  const elevations = poses.map((p) => p.elevation)
+  const budget = Math.max(...elevations) - Math.min(...elevations) >= 16 ? 44 : 28
+  const nearest = new Float64Array(poses.length).fill(-1)
+  // Seed with the most level camera, even if the user started at the top.
+  const level = elevations.map(Math.abs)
+  let next = level.indexOf(Math.min(...level))
+  const chosen = []
+  while (chosen.length < budget) {
+    chosen.push(poses[next])
+    const direction = directions[next]
+    let best = Math.cos((5 * Math.PI) / 180)
+    next = -1
+    for (let i = 0; i < poses.length; i++) {
+      // A larger dot product means a smaller angle to a chosen view.
+      nearest[i] = Math.max(nearest[i], direction.dot(directions[i]))
+      if (nearest[i] < best) {
+        best = nearest[i]
+        next = i
+      }
+    }
+    if (next < 0) break
+  }
+  return chosen
+}
+
 // Recover the object's position in COLMAP coordinates without using sparse
 // ground points as part of the model. The grid has arbitrary units until the
 // user enters a measurement. Its middle is (0,0,55), its base is z=0.
@@ -86,10 +115,16 @@ export function locate(views, { camera, images, points = [] }) {
     for (const right of rights) change.addScaledVector(right, right.dot(up))
     up.addScaledVector(change, -1 / rights.length).normalize()
   }
-  const x = up.clone().cross(usable[0].center.clone().sub(focus)).normalize()
+  // A near-vertical first view has no reliable horizontal heading.
+  const reference = usable.find(
+    ({ center }) => Math.abs(center.clone().sub(focus).normalize().dot(up)) < 0.98,
+  )
+  if (!reference) throw Error(retry)
+  const x = up.clone().cross(reference.center.clone().sub(focus)).normalize()
   const y = up.clone().cross(x)
   const cols = [x, y, up].map((v) => v.clone().multiplyScalar(unit))
   const origin = focus.clone().addScaledVector(cols[2], -55)
+  const directions = []
   const poses = usable.map(({ i, R, t, center }) => {
     function row(j) {
       const r = new Vector3().fromArray(R, 3 * j)
@@ -98,9 +133,11 @@ export function locate(views, { camera, images, points = [] }) {
     const depth = row(2)
     const u = row(0).map((v, k) => v * focal + cx * depth[k])
     const v = row(1).map((v, k) => v * focal + cy * depth[k])
-    const d = center.clone().sub(focus)
+    const d = center.clone().sub(focus).normalize()
+    directions.push(d)
     const azimuth = (Math.atan2(d.dot(y), d.dot(x)) * 180) / Math.PI
-    return { i, P: [...u, ...v, ...depth], azimuth }
+    const elevation = (Math.atan2(d.dot(up), Math.hypot(d.dot(x), d.dot(y))) * 180) / Math.PI
+    return { i, P: [...u, ...v, ...depth], azimuth, elevation }
   })
   function local(point) {
     const delta = point.clone().sub(origin)
@@ -109,32 +146,20 @@ export function locate(views, { camera, images, points = [] }) {
   const cameras = new Map(poses.map(({ i, P }, k) => [i, { P, center: local(usable[k].center) }]))
   if (largestGap(poses).gap > 110) throw Error(retry)
 
-  // Avoid giving extra votes to views taken while the photographer paused.
-  const chosen = [poses.shift()]
-  while (chosen.length < 28 && poses.length) {
-    const gaps = poses.map((p) =>
-      Math.min(
-        ...chosen.map((q) => {
-          const a = Math.abs(p.azimuth - q.azimuth)
-          return Math.min(a, 360 - a)
-        }),
-      ),
-    )
-    const gap = Math.max(...gaps)
-    if (gap < 5) break
-    chosen.push(...poses.splice(gaps.indexOf(gap), 1))
-  }
+  const chosen = spacedViews(poses, directions)
   if (chosen.length < 8 || largestGap(chosen).gap > 110) throw Error(retry)
-  const surface = []
-  // An elevated camera seeing across the center can observe the inside of
-  // an opening. Ignore silhouettes, the near-facing wall and scenery.
+  const surface = [],
+    underside = []
+  // Points seen from high and low perspectives can trim opposite faces.
+  // Exclude scenery, grazing observations and ambiguous edge features.
   for (const { xyz, track, error } of points) {
     if (track.length < 3 || error > 1.5) continue
     const [x, y, z] = local(new Vector3(...xyz))
     const radius = Math.hypot(x, y)
-    if (radius > 52 || z < 30 || z > 108) continue
+    if (radius > 52 || z < 2 || z > 108) continue
     let hits = 0,
-      above = 0
+      above = 0,
+      below = 0
     for (const [i] of track) {
       const camera = cameras.get(i)
       if (!camera) continue
@@ -148,11 +173,19 @@ export function locate(views, { camera, images, points = [] }) {
       if (depth <= 0 || u < 1 || u >= width - 1 || v < 1 || v >= height - 1 || !views[i].mask[u + width * v])
         continue
       hits++
-      if (c - z > 0.2 * Math.hypot(a - x, b - y) && (radius < 13 || x * a + y * b < 0)) above++
+      const lateral = Math.hypot(a - x, b - y)
+      // The interior of a cupped bloom is most visible across the far rim.
+      // Its underside slopes toward the lens on the near side. Keep those
+      // observations when the camera is below the point and below the bloom.
+      const nearRim = radius >= 13 && x * a + y * b >= 0
+      if (c > 55 && c - z > (nearRim ? 1 : 0.2) * lateral) above++
+      if (c < 55 && z - c > 0.2 * lateral) below++
     }
-    if (hits >= 3 && above >= 2) surface.push(x, y, z)
+    if (hits < 3 || (above >= 2 && below >= 2)) continue
+    if (z >= 30 && above >= 2) surface.push(x, y, z)
+    if (z <= 80 && below >= 2) underside.push(x, y, z)
   }
-  return { chosen, surface: Float32Array.from(surface) }
+  return { chosen, surface: Float32Array.from(surface), underside: Float32Array.from(underside) }
 }
 
 // Maximum horizontal span independent of the starting angle of the lap.

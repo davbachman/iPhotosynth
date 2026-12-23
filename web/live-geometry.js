@@ -86,7 +86,7 @@ export function estimateFrame({ width, height, mask }, pose) {
 
 // A target is an azimuth in the same frame as the phone, not a pixel
 // coordinate. While facing the object, increasing azimuth is a step right.
-export function guidance(views, current) {
+export function guidance(views, current, pass) {
   const angles = views
     .map((v) => v.azimuth)
     .filter(Number.isFinite)
@@ -112,8 +112,8 @@ export function guidance(views, current) {
   }
   const delta = wrap(target - current?.azimuth)
   let hint
-  if (current?.elevation > 68) hint = 'Lower the phone to capture the sides.'
-  else if (current?.elevation < 6) hint = 'Raise the phone a little and aim down.'
+  if (pass === undefined && current?.elevation > 68) hint = 'Lower the phone to capture the sides.'
+  else if (pass === undefined && current?.elevation < 6) hint = 'Raise the phone a little and aim down.'
   else if (angles.length === 1 || !Number.isFinite(delta))
     hint = 'Circle slowly, keeping the subject centered.'
   else if (Math.abs(delta) < 5) hint = 'Hold steady to fill this gap.'

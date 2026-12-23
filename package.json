@@ -13,6 +13,8 @@
     "test:clip": "node tools/check-clip.js",
     "test:freehand": "node tools/check-freehand.js",
     "test:offline": "node tools/check-offline.js",
+    "test:previews": "node tools/check-camera-preview.js",
+    "test:passes": "node tools/check-live.js --passes",
     "test:live": "node tools/check-live.js"
   },
   "dependencies": {
