@@ -45,8 +45,7 @@ async function check(type) {
       Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia } })
     })
     await page.goto(url.href)
-    await page.waitForSelector('#offline[data-state="ready"]', { state: 'attached', timeout: 60000 })
-    await page.context().setOffline(true)
+    await page.waitForSelector('#live-scan')
     await page.evaluate(async (source) => {
       const moduleURL = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
       const { flowerPhoto } = await import(moduleURL)
@@ -255,7 +254,7 @@ async function check(type) {
     }
     assert.equal(await page.textContent('#error'), '')
     assert.deepEqual(errors, [])
-    console.log(id, 'offline live scan, cancel, stationary hold, preview, pause, full lap and cleanup passed')
+    console.log(id, 'live scan, cancel, stationary hold, preview, pause, full lap and cleanup passed')
   } catch (error) {
     console.error(id, errors, await page.locator('#guided-count,#guided-hint,#error').allTextContents())
     await shot('failure')

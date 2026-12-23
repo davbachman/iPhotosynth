@@ -21,7 +21,6 @@ const types = {
   '.css': 'text/css',
   '.js': 'text/javascript',
   '.wasm': 'application/wasm',
-  '.webmanifest': 'application/manifest+json',
   '.png': 'image/png',
   '.html': 'text/html',
   '.txt': 'text/plain',
@@ -41,7 +40,7 @@ if (wifi) {
     .get('/index.html')[1]
     .toString()
     .replace('</head>', `<meta name="phone-url" content="${url}"></head>`)
-  // Keep /index.html byte-identical to the offline file inventory.
+  // Only the laptop needs the QR code pointing to the Wi-Fi address.
   localAssets.set('/', ['text/html', html])
   localAssets.set('/phone.svg', ['image/svg+xml', await QRCode.toString(url, { type: 'svg' })])
   console.log('On the same trusted Wi-Fi, scan to open on your phone', url)

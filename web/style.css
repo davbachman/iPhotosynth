@@ -1061,69 +1061,7 @@ video {
   }
 }
 
-#offline {
-  gap: 8px;
-  padding: 0 5px;
-  font-size: 14px;
-  color: var(--green);
-}
-#offline i {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 0 4px #ecf6f1;
-}
-#offline[data-state='pending'] {
-  color: var(--muted);
-}
-#offline:is([data-state='failed'], [data-state='unsupported']) {
-  color: var(--accent);
-}
-#offline:not([data-state='ready']) i {
-  box-shadow: none;
-}
-#field {
-  max-width: 460px;
-  font-size: 16px;
-}
-#field h3 {
-  margin: 18px 0 8px;
-  font-size: 16px;
-}
-#field ol {
-  padding-left: 1.3em;
-  margin: 0;
-}
-#field li + li {
-  margin-top: 8px;
-}
-#field #offline-status {
-  font-weight: 540;
-  color: var(--ink);
-}
-@media (max-width: 640px) {
-  #offline:not([hidden]) ~ #guide span {
-    display: none;
-  }
-  #offline:not([hidden]) ~ #guide {
-    min-width: 32px;
-  }
-  #offline:not([hidden]) ~ #guide svg {
-    width: 20px;
-    height: 20px;
-  }
-  .head-tools:has(#offline:not([hidden])) {
-    gap: 8px;
-  }
-}
 @media (max-width: 389px) {
-  header:has(#offline:not([hidden])) {
-    padding: 0 10px;
-  }
-  #offline {
-    font-size: 13px;
-  }
   .brand {
     font-size: 18px;
     gap: 6px;

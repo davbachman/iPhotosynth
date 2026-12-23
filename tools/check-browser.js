@@ -31,6 +31,20 @@ async function check(browserType) {
     await page.goto(url)
     await page.waitForSelector('#diagram>svg', { state: 'attached' })
     await page.evaluate(() => document.fonts.ready)
+    // A regular tab should go straight to the scanner without installing
+    // a worker or fetching assets for an offline copy.
+    const startup = await page.evaluate(async () => ({
+      install: !!document.querySelector(
+        'link[rel="manifest"],meta[name="apple-mobile-web-app-capable"],#offline',
+      ),
+      worker: !!(await navigator.serviceWorker?.getRegistration()),
+      caches: (await window.caches?.keys())?.filter((key) => key.startsWith('iphotosynth:')) ?? [],
+      preloaded: performance
+        .getEntriesByType('resource')
+        .filter((entry) => /\/(sw\.js|[^/]+\.wasm|scan-mat\.pdf)$/.test(entry.name))
+        .map((entry) => entry.name),
+    }))
+    assert.deepEqual(startup, { install: false, worker: false, caches: [], preloaded: [] })
     await shot('home')
     if (await page.locator('#phone').isVisible()) {
       await click('#phone')

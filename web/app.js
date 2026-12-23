@@ -16,7 +16,6 @@ import { estimateFrame } from './live-geometry.js'
 import { canGuide, guidedScan } from './guided.js'
 import { maxPasses, perPass, passesOf, nextPass, passName } from './passes.js'
 import { previewViews } from './preview.js'
-import { setupOffline } from './offline.js'
 
 const el = (id) => document.getElementById(id)
 const show = (id, visible) => {
@@ -42,7 +41,6 @@ const busy = el('busy')
 let controller, alignment, subject
 let picking = false
 loadIcons()
-if (import.meta.env.PROD && window.isSecureContext) setupOffline()
 const phoneURL = document.querySelector('meta[name="phone-url"]')?.content
 if (phoneURL) {
   show('phone', true)
