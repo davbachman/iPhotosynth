@@ -11,6 +11,7 @@
     "phone": "npm run build && node tools/serve.js --lan",
     "test:browser": "node tools/check-browser.js",
     "test:clip": "node tools/check-clip.js",
+    "test:subset": "node tools/check-subset.js",
     "test:freehand": "node tools/check-freehand.js",
     "test:previews": "node tools/check-camera-preview.js",
     "test:passes": "node tools/check-live.js --passes",

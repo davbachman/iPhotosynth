@@ -217,8 +217,13 @@ function solid(field, { w, slice }) {
       seed = i
     }
   }
-  if (!largest)
-    throw new Error('The silhouettes don’t overlap. Check the outlines and retake any misaligned views.')
+  if (!largest) {
+    const error = new Error(
+      'The silhouettes don’t overlap. Check the outlines and retake any misaligned views.',
+    )
+    error.code = 'NO_OVERLAP'
+    throw error
+  }
   flood(seed, true, 2)
   for (let i = 0; i < field.length; i++) {
     if (visited[i] === 1) field[i] = -127

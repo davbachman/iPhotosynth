@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { candidatePairs, coversPasses, groupPasses, matchingPlan, probePairs } from '../web/pairs.js'
+import { candidatePairs, groupPasses, matchingPlan, probePairs } from '../web/pairs.js'
 
 function has(pairs, i, j) {
   return pairs.some(({ a, b }) => a === Math.min(i, j) && b === Math.max(i, j))
@@ -111,14 +111,4 @@ test('a short overlap near the start of a recording links nearby frames on both 
   for (let a = 18; a <= 22; a++) {
     for (let b = 48; b <= 50; b++) assert.ok(has(pairs, a, b))
   }
-})
-
-test('a discarded or barely registered height cannot pass as a complete result', () => {
-  const views = [...lap(0, 12), ...lap(1, 12), ...lap(2, 8)]
-  const images = views.map(() => ({ registered: true }))
-  const chosen = [{ i: 0 }, { i: 12 }, { i: 24 }]
-  assert.ok(coversPasses(views, images, chosen))
-  assert.equal(coversPasses(views, images, chosen.slice(0, 2)), false)
-  for (const image of images.slice(26)) image.registered = false
-  assert.equal(coversPasses(views, images, chosen), false)
 })

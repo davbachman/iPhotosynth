@@ -17,6 +17,8 @@ Scan a small object with your iPhone and export a solid STL for 3D printing. The
 3. Circle the subject slowly. For a flower, start at **Side**, raise the phone and aim down for **Top**, then lower it below the petals and aim up for **Below**. Move gradually between heights. The ring tracks each height separately. Amber on the estimated shape suggests where to add a view.
 4. Tap **Done**, review the green outlines, and choose **Build 3D model**. Enter the widest horizontal span or height in millimeters. Save the STL before closing or reloading the tab. Inspect the result in a slicer, especially thin petals, gaps and supports.
 
+Try building even if some photos are shaky. The scanner retries with matching photos and flags unused views for review. Inspect gaps and any model labeled **Approximate** before printing.
+
 The live camera also previews **Scan mat** and **Turntable** scans. Scan mat follows the markers as you move. Turntable shows the next rotation step. You can also combine up to three recorded laps in Freehand.
 
 See the [scan guide](GUIDE.md) for tips, other capture modes and limitations.

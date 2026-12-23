@@ -157,12 +157,3 @@ export function candidatePairs(views, probes = [], window = 5) {
   // The single-pass solver is seeded and sensitive to match ordering.
   return [...links.values()].sort((p, q) => p.a - q.a || p.b - q.b)
 }
-
-export function coversPasses(views, images, chosen) {
-  const used = new Set(chosen.map((p) => p.i))
-  return groupPasses(views).every(
-    (group) =>
-      group.some((i) => used.has(i)) &&
-      group.filter((i) => images[i].registered).length >= Math.min(3, group.length),
-  )
-}

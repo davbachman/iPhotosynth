@@ -4,18 +4,16 @@ import { completeOrbit } from './orbit.js'
 import { loadIcons } from './icons.js'
 import { viewer } from './viewer.js'
 import rabbit from './rabbit.json' with { type: 'json' }
-import { diameter, locate, retry } from './freehand.js'
+import { diameter, retry } from './freehand.js'
 import { track } from './tracking.js'
-import { coversPasses } from './pairs.js'
+import { canRecover, fitLive, fitTracked, usageReport } from './reconstruction.js'
 import { flowerModel, flowerPhoto } from './flower-example.js'
 import { diagram } from './diagram.js'
 import { largestGap, dimensions, turntablePose } from './scan.js'
 import { prepare, editPhoto, decode, overlay } from './photos.js'
 import { toSTL } from './hull.js'
-import { estimateFrame } from './live-geometry.js'
 import { canGuide, guidedScan } from './guided.js'
 import { maxPasses, perPass, passesOf, nextPass, passName } from './passes.js'
-import { previewViews } from './preview.js'
 
 const el = (id) => document.getElementById(id)
 const show = (id, visible) => {
@@ -38,8 +36,13 @@ const count = () => (mode === 'free' ? maxPasses * perPass : mode === 'mat' ? 32
 const remaining = () => count() - views.length
 const valid = (v) => v.mask.some(Boolean)
 const busy = el('busy')
-let controller, alignment, subject
+let controller, alignment, subject, report, reviewModel
 let picking = false
+
+function invalidateScan() {
+  alignment = report = reviewModel = null
+}
+
 loadIcons()
 const phoneURL = document.querySelector('meta[name="phone-url"]')?.content
 if (phoneURL) {
@@ -117,7 +120,7 @@ function work(request, transfer = []) {
     cancelJob = () => reject(new DOMException('Canceled', 'AbortError'))
     worker.onmessage = ({ data }) => {
       if (data.done) return progress(data.done, data.total)
-      if (data.error) reject(Error(data.error))
+      if (data.error) reject(Object.assign(Error(data.error), { code: data.code }))
       else resolve(data.result)
     }
     worker.onerror = () => {
@@ -165,6 +168,14 @@ function coverage() {
     const missing = views.length - usable
     const ready = usable >= 8
     el('build').disabled = !ready
+    if (report) {
+      set('progress-title', 'Photo review')
+      set(
+        'progress-hint',
+        'Green numbers mark outlines used in the model. Edit an outline and rebuild to try a correction.',
+      )
+      return
+    }
     set('progress-title', ready ? 'Check the green outlines' : 'More views needed')
     set(
       'progress-hint',
@@ -172,7 +183,7 @@ function coverage() {
         ? (missing === 1 ? 'One missing outline.' : missing + ' missing outlines.') +
             ' Edit marked views or they’ll be skipped.'
         : ready
-          ? 'Build to align the photos. Keep the subject still across all passes.'
+          ? 'Build with the views that line up. Unmatched photos will be flagged for review.'
           : 'Use at least 8 views. A full video gives better coverage.',
     )
     return
@@ -206,6 +217,9 @@ function coverage() {
 }
 
 function update() {
+  // Capture and import append views provisionally. A canceled additional lap
+  // restores the previous set, including its model and per-photo feedback.
+  if (report && report.photos.length !== views.length) invalidateScan()
   const reviewing = views.length && !result
   show('setup', !views.length)
   show('review', reviewing)
@@ -225,6 +239,10 @@ function update() {
   }
   show('build-tools', reviewing)
   show('estimate', false)
+  show('unused', result && report?.unused.length)
+  show('return-model', reviewing && reviewModel)
+  show('next-unused', false)
+  if (report) set('unused', 'Review ' + report.unused.length + ' unused')
   show('selected', reviewing)
   show('viewport', !reviewing)
   show('example', !views.length)
@@ -236,6 +254,12 @@ function update() {
     'counter',
     sample || mode === 'free' ? views.length + ' photos' : views.length + ' / ' + count() + ' photos',
   )
+  if (report) {
+    const counts = [report.used + ' used']
+    if (report.aligned) counts.push(report.aligned + ' tracking only')
+    if (report.unused.length) counts.push(report.unused.length + ' unused')
+    set('counter', counts.join(' · '))
+  }
   const passes = passesOf(views)
   const showPasses = mode === 'free' && !sample && (views[0].live || passes.length > 1)
   show('pass-bar', showPasses)
@@ -258,6 +282,16 @@ function update() {
     if (mode === 'turn') Object.assign(view, turntablePose(i, count(), view.width))
     const button = document.createElement('button')
     button.title = 'Review photo ' + (i + 1)
+    const usage = report?.photos[i]
+    if (usage) {
+      button.dataset.status = usage.status
+      button.title += ' · ' + usage.note
+      if (usage.status === 'unused') {
+        const flag = document.createElement('span')
+        flag.textContent = 'Unused'
+        button.append(flag)
+      }
+    }
     const img = new Image()
     img.src = view.thumb
     img.alt = button.title
@@ -290,6 +324,11 @@ async function select(i) {
   if (picking) pickColor(false)
   selected = i
   const view = views[i]
+  if (report) {
+    set('hint', report.photos[i].note)
+    set('next-unused', report.unused.length === 1 ? 'Show unused' : 'Next unused')
+    show('next-unused', report.unused.length > 1 || (report.unused.length === 1 && report.unused[0] !== i))
+  }
   for (const button of el('pass-list').children)
     button.setAttribute('aria-pressed', Number(button.dataset.pass) === view.pass)
   const strip = el('strip')
@@ -330,6 +369,7 @@ async function select(i) {
 }
 el('edit').onclick = () =>
   editPhoto(views[selected], selectedImage, () => {
+    report = reviewModel = null
     views[selected].edited = true
     update()
   })
@@ -377,6 +417,7 @@ el('photo').onclick = async (e) => {
     }
     if (!masks[selected].some(Boolean))
       throw Error('Color not found. Try picking a different part of the subject.')
+    report = reviewModel = null
     subject = picked
     views.forEach((v, i) =>
       Object.assign(v, { subject, mask: masks[i], edited: false, pick: null, sensitivity: 0 }),
@@ -393,7 +434,8 @@ el('photo').onclick = async (e) => {
 
 function clear() {
   if (picking) pickColor(false)
-  alignment = subject = null
+  invalidateScan()
+  subject = null
   for (const view of views) URL.revokeObjectURL(view.url)
   views.length = 0
   sample = false
@@ -416,7 +458,7 @@ el('remove').onclick = () => {
   if (mode === 'turn' && selected !== views.length - 1) {
     if (!confirm('This will also remove all later angles so you can retake them in order. Continue?')) return
   }
-  alignment = null
+  invalidateScan()
   for (const view of views.splice(selected, mode === 'turn' ? views.length : 1)) URL.revokeObjectURL(view.url)
   if (!views.length) clear()
   else update()
@@ -424,7 +466,6 @@ el('remove').onclick = () => {
 
 function rollback(initial) {
   for (const v of views.splice(initial)) URL.revokeObjectURL(v.url)
-  alignment = null
   selected = Math.max(0, views.length - 1)
   if (!views.length) clear()
   else update()
@@ -435,7 +476,7 @@ el('drop-pass').onclick = () => {
   for (let i = views.length - 1; i >= 0; i--) {
     if (views[i].pass === view.pass) URL.revokeObjectURL(views.splice(i, 1)[0].url)
   }
-  alignment = null
+  invalidateScan()
   selected = Math.max(0, views.findIndex(valid))
   warning()
   update()
@@ -452,7 +493,7 @@ async function addPhoto(source, pass = 0) {
 }
 function save(view, { blob, thumb }) {
   selected = views.length
-  alignment = null
+  if (!report) alignment = null
   views.push({ subject, ...view, blob, url: URL.createObjectURL(blob), thumb })
 }
 
@@ -613,9 +654,52 @@ function setScale() {
   preview?.setScale(scale)
 }
 el('height').oninput = setScale
+async function freehandMesh(options, estimateOnly) {
+  const build = async (fit) => {
+    const frames = fit.chosen.map(({ i, P }) => {
+      const { width, height, mask } = views[i]
+      return { width, height, mask, P }
+    })
+    const refine = el('refine').checked && !fit.estimated
+    stage((fit.estimated ? 'Estimating shape from ' : 'Building from ') + frames.length + ' angles')
+    const mesh = await work({
+      views: frames,
+      options: {
+        ...options,
+        tolerance: Math.floor(frames.length / (fit.estimated ? 9 : 10)),
+        surface: refine ? fit.surface : undefined,
+        underside: refine ? fit.underside : undefined,
+      },
+    })
+    return { mesh, report: usageReport(views, fit, alignment), estimated: !!fit.estimated }
+  }
+  if (estimateOnly) {
+    const fit = fitLive(views)
+    if (!fit) throw Error(retry)
+    return build(fit)
+  }
+  controller = new AbortController()
+  try {
+    alignment ??= await track(views, { signal: controller.signal, work, stage, progress })
+    return await build(fitTracked(views, alignment))
+  } catch (error) {
+    if (canceled || error.name === 'AbortError') throw error
+    const fit = fitLive(views)
+    if (canRecover(error)) {
+      if (fit) return build(fit)
+      if (error.code === 'NO_OVERLAP') throw error
+      throw Error(retry)
+    }
+    if (fit) show('estimate', true)
+    if (alignment) throw error
+    console.warn(error)
+    throw Error('Could not start camera tracking. Check your connection and try again.')
+  }
+}
+
 el('build').onclick = () => buildModel(false)
 el('estimate').onclick = () => buildModel(true)
-async function buildModel(estimated) {
+async function buildModel(estimateOnly) {
   if (picking) pickColor(false)
   start('Building 3D model')
   try {
@@ -626,48 +710,16 @@ async function buildModel(estimated) {
       tolerance: views.length >= 12 ? 1 : 0,
       adaptive: mode === 'mat',
     }
-    let frames
-    if (estimated) {
-      // Only offer this after a failed alignment on a sensor-guided lap.
-      // Refit projections to any edited silhouettes before rebuilding.
-      const guessed = views.map((v) => ({ ...v, ...estimateFrame(v, v) })).filter((v) => !v.hint)
-      if (passesOf(guessed).length !== passesOf(views).length)
-        throw Error('Check outlines in each pass before building.')
-      frames = previewViews(guessed, 48).map(({ P, mask, width, height }) => ({ P, mask, width, height }))
-      if (frames.length < 8) throw Error('Too few complete outlines. Edit the marked views and try again.')
-      options.tolerance = Math.floor(frames.length / 9)
-    } else if (mode === 'free') {
-      controller = new AbortController()
-      try {
-        alignment ??= await track(views, { signal: controller.signal, work, stage, progress })
-      } catch (error) {
-        if (error.name === 'AbortError') throw error
-        console.warn(error)
-        if (views.every((v) => v.live) && largestGap(views).gap <= 70) show('estimate', true)
-        if (error.code === 'PASS_ALIGNMENT') throw error
-        throw Error(
-          error.message.startsWith('COLMAP:') || error.message === retry
-            ? retry
-            : 'Could not start camera tracking. Check the connection to the app and try a current Safari or Chrome browser.',
-        )
-      }
-      const { chosen, surface, underside } = locate(views, alignment)
-      if (!coversPasses(views, alignment.images, chosen))
-        throw Error('Check the outlines in each pass or remove the affected pass and try again.')
-      if (el('refine').checked) {
-        options.surface = surface
-        options.underside = underside
-      }
-      frames = chosen.map(({ i, P }) => {
-        const { mask, width, height } = views[i]
-        return { P, mask, width, height }
-      })
-      options.tolerance = Math.floor(frames.length / 10)
-      stage('Building from ' + frames.length + ' angles')
+    let mesh, estimated, usage
+    if (mode === 'free') {
+      const built = await freehandMesh(options, estimateOnly)
+      mesh = built.mesh
+      estimated = built.estimated
+      usage = built.report
     } else {
-      frames = views.map(({ P, width, height, mask }) => ({ P, width, height, mask }))
+      const frames = views.map(({ P, width, height, mask }) => ({ P, width, height, mask }))
+      mesh = await work({ views: frames, options })
     }
-    const mesh = await work({ views: frames, options })
     const size = dimensions(mesh.positions)
     set('model-name', estimated ? 'Approximate model' : sample ? 'Sample reconstruction' : 'Scan preview')
     set('faces', (mesh.indices.length / 3).toLocaleString())
@@ -683,21 +735,10 @@ async function buildModel(estimated) {
     )
     set(
       'quality-note',
-      mode === 'free'
-        ? 'Built from ' +
-            frames.length +
-            ' angles' +
-            (passesOf(views).length > 1 ? ' across ' + passesOf(views).length + ' passes' : '') +
-            '. Thin petals and gaps can merge. Check the shape and supports in your slicer.'
+      usage
+        ? usage.summary + ' Thin petals and gaps can merge. Check the shape in your slicer.'
         : 'Check the base, supports and dimensions in your slicer. Hidden recesses can fill in.',
     )
-    if (estimated)
-      set(
-        'quality-note',
-        'Approximate shape from ' +
-          frames.length +
-          ' views using phone orientation and outlines. Camera alignment failed. Check proportions carefully before printing.',
-      )
     if (mesh.refined || mesh.refinedBelow) {
       const side =
         mesh.refined && mesh.refinedBelow ? 'Top and underside' : mesh.refined ? 'Top' : 'Underside'
@@ -710,6 +751,8 @@ async function buildModel(estimated) {
     set('size-label', useSpan() ? 'Widest span' : 'Model height')
     el('height').value = mode === 'mat' ? size[2].toFixed(2) : ''
     el('height').placeholder = 'Required'
+    report = usage
+    reviewModel = null
     result = { ...mesh, size, span: mode === 'free' ? diameter(mesh.positions) : null }
     update()
     preview?.setModel(mesh)
@@ -725,10 +768,29 @@ async function buildModel(estimated) {
     worker = null
   }
 }
+el('unused').onclick = () => {
+  selected = report.unused[0]
+  el('back').click()
+}
+el('next-unused').onclick = () => {
+  select(report.unused.find((i) => i > selected) ?? report.unused[0])
+}
+el('return-model').onclick = () => {
+  if (picking) pickColor(false)
+  result = reviewModel
+  reviewModel = null
+  update()
+  warning()
+  window.scrollTo(0, 0)
+  document.querySelector('aside').scrollTop = 0
+}
 el('back').onclick = () => {
+  if (report) reviewModel = result
   result = null
   el('stage').classList.remove('expanded')
   update()
+  window.scrollTo(0, 0)
+  document.querySelector('aside').scrollTop = 0
   warning()
 }
 function stl() {

@@ -1,7 +1,9 @@
 import { extractFeatures, reconstruct } from 'colmap-wasm'
 
-import { retry, locate } from './freehand.js'
-import { candidatePairs, coversPasses, matchingPlan } from './pairs.js'
+import { retry } from './freehand.js'
+import { canRecover, fitTracked } from './reconstruction.js'
+import { candidatePairs, matchingPlan } from './pairs.js'
+import { attempts, restoreIndices } from './recovery.js'
 
 // Bound the quadratic descriptor comparison on phones. Prefer features
 // spanning several pixels over fine noise when a frame is highly textured.
@@ -33,14 +35,6 @@ export async function track(views, { signal, work, stage, progress }) {
     throw Error('Use the same aspect ratio and orientation for every view.')
   }
   const { multiple, probes, featureLimit } = matchingPlan(views)
-  function failedAlignment() {
-    if (!multiple) throw Error(retry)
-    const error = Error(
-      'Could not align all passes. Keep the same lens, include still details and move gradually between heights.',
-    )
-    error.code = 'PASS_ALIGNMENT'
-    throw error
-  }
   const files = views.map((v, i) => ({ name: 'frame-' + i + '.jpg', data: v.blob }))
   stage('Finding details in each photo')
   // Trim each batch before opening more photos to bound peak mobile memory.
@@ -68,26 +62,54 @@ export async function track(views, { signal, work, stage, progress }) {
     { descriptors, pairs: candidatePairs(views, evidence) },
     descriptors.map((d) => d.buffer),
   )
-  if (matches.length < 8) failedAlignment()
-  stage('Estimating the camera path', true)
-  const names = files.map((f) => f.name)
-  // Narrow the within-pass window on retries, without dropping the links
-  // between different heights. Reuse the original SIFT matches.
-  for (const window of [5, 4, 3]) {
-    let subset = matches
-    if (window < 5) {
-      stage('Checking camera alignment', true)
-      const keys = new Set(candidatePairs(views, evidence, window).map(({ a, b }) => a * views.length + b))
-      subset = matches.filter(({ a, b }) => keys.has(a * views.length + b))
-    }
+  return solve(views, frames, matches, evidence, { signal, stage })
+}
+
+export async function solve(views, frames, matches, evidence, { signal, stage }, map = reconstruct) {
+  if (matches.length < 7) throw Error(retry)
+  // Use a different deterministic seed for each attempt. This tests
+  // different initial pose hypotheses even when the same pairs survive.
+  const seeds = [0, 42, 1]
+  let attempt = 0
+  let best,
+    score = 0
+  for (const { indices, pairs } of attempts(views, matches, evidence)) {
+    if (signal?.aborted) throw new DOMException('Canceled', 'AbortError')
+    const count = indices.length
+    const message =
+      count < views.length
+        ? 'Trying ' + count + ' matching photos'
+        : pairs === matches
+          ? 'Estimating the camera path'
+          : 'Checking nearby views'
+    stage(message, true)
     try {
-      const { camera, images, points } = await reconstruct(names, frames, subset, { signal, seed: 0 })
-      const { chosen } = locate(views, { camera, images })
-      if (multiple && !coversPasses(views, images, chosen)) continue
-      return { camera, images, points }
+      const model = await map(
+        indices.map((i) => 'frame-' + i + '.jpg'),
+        indices.map((i) => frames[i]),
+        pairs,
+        { signal, seed: seeds[attempt++] },
+      )
+      const alignment = restoreIndices(model, indices, views.length)
+      const { camera, images } = alignment
+      const { chosen, gap, usableIndices } = fitTracked(views, { camera, images })
+      // Prefer distinct directions covering a broad arc over large runs
+      // of near-identical photos. Keep a usable result even if a later
+      // retry fails or an entire height is missing.
+      const quality = (360 - gap) * chosen.length
+      if (quality > score) {
+        best = alignment
+        score = quality
+      }
+      if (gap <= 110 && usableIndices.length >= 0.7 * count) break
     } catch (error) {
-      if (error.message !== retry && !error.message.startsWith('COLMAP:')) throw error
+      if (signal?.aborted || error.name === 'AbortError') throw error
+      if (!canRecover(error)) {
+        if (best) return best
+        throw error
+      }
     }
   }
-  failedAlignment()
+  if (!best) throw Error(retry)
+  return best
 }

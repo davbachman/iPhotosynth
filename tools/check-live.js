@@ -10,6 +10,7 @@ url.hash = 'free'
 const out = 'output/playwright'
 await mkdir(out, { recursive: true })
 const passes = process.argv.includes('--passes')
+const fallback = process.argv.includes('--fallback')
 const garden = await readFile('web/flower-example.js', 'utf8')
 
 async function check(type) {
@@ -46,40 +47,62 @@ async function check(type) {
     })
     await page.goto(url.href)
     await page.waitForSelector('#live-scan')
-    await page.evaluate(async (source) => {
-      const moduleURL = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
-      const { flowerPhoto } = await import(moduleURL)
-      URL.revokeObjectURL(moduleURL)
-      let elevation = 24
-      const generate = () =>
-        Array.from({ length: 36 }, (_, i) => {
-          const { data, width, height } = flowerPhoto(i, 36, undefined, elevation)
-          return new ImageData(data, width, height)
-        })
-      let frames = generate()
-      window.changeHeight = (e) => {
-        elevation = e
-        frames = generate()
+    await page.evaluate(
+      async ({ source, fallback }) => {
+        const moduleURL = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
+        const { flowerPhoto } = await import(moduleURL)
+        URL.revokeObjectURL(moduleURL)
+        let elevation = 24
+        // A featureless orange ball against a plain backdrop gives a usable
+        // outline but too few visual matches. Vary exposure and sensor noise.
+        function plain(i) {
+          let seed = 881 + i
+          const pixels = new ImageData(512, 512)
+          for (let k = 0; k < 512 * 512; k++) {
+            const x = (k % 512) - 256,
+              y = Math.floor(k / 512) - 256
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+            const light = (i % 2) * 18 + (seed >>> 28) - 8
+            const inside = x * x + y * y < 138 * 138
+            pixels.data[k * 4] = (inside ? 218 : 178) + light
+            pixels.data[k * 4 + 1] = (inside ? 78 : 178) + light
+            pixels.data[k * 4 + 2] = (inside ? 24 : 178) + light
+            pixels.data[k * 4 + 3] = 255
+          }
+          return pixels
+        }
+        const generate = () =>
+          Array.from({ length: 36 }, (_, i) => {
+            if (fallback) return plain(i)
+            const { data, width, height } = flowerPhoto(i, 36, undefined, elevation)
+            return new ImageData(data, width, height)
+          })
+        let frames = generate()
+        window.changeHeight = (e) => {
+          elevation = e
+          frames = generate()
+          window.frame = 0
+        }
+        const canvas = document.createElement('canvas')
+        canvas.width = frames[0].width
+        canvas.height = frames[0].height
+        const ctx = canvas.getContext('2d')
+        window.cameraCanvas = canvas
         window.frame = 0
-      }
-      const canvas = document.createElement('canvas')
-      canvas.width = frames[0].width
-      canvas.height = frames[0].height
-      const ctx = canvas.getContext('2d')
-      window.cameraCanvas = canvas
-      window.frame = 0
-      window.cameraTimer = setInterval(() => {
-        ctx.putImageData(frames[window.frame % 36], 0, 0)
-        const event = new DeviceOrientationEvent('deviceorientation')
-        Object.assign(event, {
-          alpha: (360 - 10 * window.frame) % 360,
-          beta: 90 - elevation,
-          gamma: 0,
-          absolute: false,
-        })
-        window.dispatchEvent(event)
-      }, 50)
-    }, garden)
+        window.cameraTimer = setInterval(() => {
+          ctx.putImageData(frames[window.frame % 36], 0, 0)
+          const event = new DeviceOrientationEvent('deviceorientation')
+          Object.assign(event, {
+            alpha: (360 - 10 * window.frame) % 360,
+            beta: 90 - elevation,
+            gamma: 0,
+            absolute: false,
+          })
+          window.dispatchEvent(event)
+        }, 50)
+      },
+      { source: garden, fallback },
+    )
 
     const move = (i) =>
       page.evaluate((i) => {
@@ -89,7 +112,7 @@ async function check(type) {
     const waitForCount = (n) =>
       page.waitForFunction((n) => parseInt(document.querySelector('#guided-count').textContent, 10) === n, n)
     const start = async () => {
-      await page.click('#live-scan')
+      await page.tap('#live-scan')
       await page.waitForSelector('#guided')
       await page.waitForFunction(() => document.querySelector('#guided-video').readyState >= 2)
       await page.waitForSelector('#start-live:enabled')
@@ -100,12 +123,12 @@ async function check(type) {
     }
     if (passes) await page.evaluate(() => window.changeHeight(16))
     await start()
-    await page.click('#cancel-live')
+    await page.tap('#cancel-live')
     await stopped()
     assert.equal(await page.locator('#strip button').count(), 0)
 
     await start()
-    await page.click('#start-live')
+    await page.tap('#start-live')
     await waitForCount(1)
     assert.ok(await page.evaluate(() => window.permissionRequests > 0))
     // Several inspection periods at the same position must yield one photo.
@@ -133,11 +156,11 @@ async function check(type) {
         // At 0..-110 degrees the gap opens at the upper right of the ring.
         assert.ok(marker[0] > 46 && marker[1] < 46, 'Gap marker should point into the unscanned arc')
         await shot('partial')
-        await page.click('#pause-live')
+        await page.tap('#pause-live')
         await move(i)
         await page.waitForTimeout(1100)
         assert.equal(await count(), i)
-        await page.click('#pause-live')
+        await page.tap('#pause-live')
       } else await move(i)
       // Advance only once the scanner acknowledges the current angle.
       await waitForCount(i + 1)
@@ -167,10 +190,10 @@ async function check(type) {
         [2, -12],
       ]) {
         if (band === 2) {
-          await page.click('#finish-live')
+          await page.tap('#finish-live')
           await stopped()
           await start()
-          await page.click('#start-live')
+          await page.tap('#start-live')
         }
         // Follow the guidance to change height gradually without stopping
         // the orbit. These intermediate views link visual features across laps.
@@ -196,7 +219,7 @@ async function check(type) {
       }
       await shot('all')
     }
-    await page.click('#finish-live')
+    await page.tap('#finish-live')
     await stopped()
     await page.waitForSelector('#build:enabled')
     assert.equal(await page.locator('#strip button').count(), passes ? 118 : 36)
@@ -206,7 +229,7 @@ async function check(type) {
         'Top · 36',
         'Below · 36',
       ])
-      await page.click('[data-pass="1"]')
+      await page.tap('[data-pass="1"]')
       assert.match(await page.textContent('#frame-label'), /42 · Top/)
       await page.waitForSelector('[data-pass="1"][aria-pressed="true"]')
       await shot('review')
@@ -218,14 +241,14 @@ async function check(type) {
           console.log('build: ' + document.getElementById('task').textContent),
         ).observe(document.getElementById('task'), { childList: true }),
       )
-      await page.click('#build')
+      await page.tap('#build')
       await page.locator('#busy').waitFor({ state: 'hidden', timeout: 360000 })
       console.log(id, await page.textContent('#quality-note'), await page.textContent('#error'))
       assert.match(await page.textContent('#quality-note'), /across 3 passes/)
       assert.equal(await page.textContent('#error'), '')
       await page.fill('#height', '94')
       const saved = page.waitForEvent('download')
-      await page.click('#save')
+      await page.tap('#save')
       const stl = await readFile(await (await saved).path())
       assert.ok(stl.readUInt32LE(80) > 1000)
       assert.equal(stl.length, 84 + 50 * stl.readUInt32LE(80))
@@ -234,23 +257,36 @@ async function check(type) {
         vertices[i] = stl.readFloatLE(96 + 50 * Math.floor(i / 9) + 4 * (i % 9))
       assert.ok(Math.abs(diameter(vertices) - 94) < 0.001)
       await shot('three-pass-stl')
-      await page.click('#back')
-      await page.click('[data-pass="1"]')
+      await page.tap('#back')
+      await page.tap('[data-pass="1"]')
       page.once('dialog', (d) => d.accept())
-      await page.click('#drop-pass')
+      await page.tap('#drop-pass')
       assert.equal(await page.locator('#strip button').count(), 82)
       assert.deepEqual(await page.locator('#pass-list button').allTextContents(), ['Side · 46', 'Below · 36'])
     }
     if (!passes) {
       await start()
-      await page.click('#start-live')
+      await page.tap('#start-live')
       await page.evaluate(() => window.changeHeight(-12))
       await waitForCount(37)
       page.once('dialog', (d) => d.accept())
-      await page.click('#cancel-live')
+      await page.tap('#cancel-live')
       await stopped()
       assert.equal(await page.locator('#strip button').count(), 36)
       assert.deepEqual(await page.locator('#pass-list button').allTextContents(), ['Side · 36'])
+    }
+    if (fallback) {
+      await page.tap('#build')
+      await page.locator('#busy').waitFor({ state: 'hidden', timeout: 120000 })
+      assert.equal(await page.innerText('#model-name'), 'Approximate model')
+      assert.match(await page.innerText('#quality-note'), /phone orientation/)
+      await page.fill('#height', '50')
+      const saved = page.waitForEvent('download')
+      await page.tap('#save')
+      const stl = await readFile(await (await saved).path())
+      assert.ok(stl.readUInt32LE(80) > 1000)
+      await shot('approximate')
+      console.log(id, 'automatic live fallback and STL passed')
     }
     assert.equal(await page.textContent('#error'), '')
     assert.deepEqual(errors, [])

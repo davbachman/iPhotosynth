@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Vector3, Quaternion } from 'three'
-import { diameter, locate } from '../web/freehand.js'
+import { diameter, locate, retry } from '../web/freehand.js'
 import { carve } from '../web/hull.js'
 import { largestGap } from '../web/scan.js'
 
@@ -51,14 +51,71 @@ test('a recovered, irregular lap puts the subject at the grid center with Z poin
   }
 })
 
-test('a partial lap, a repeated frame or an invalid focal length cannot yield a scan', () => {
-  for (const angles of [Array(12).fill(0), Array.from({ length: 20 }, (_, i) => i * 8)]) {
+test('one-sided, repeated or too few views and invalid calibration still require more photos', () => {
+  for (const angles of [
+    Array(12).fill(0),
+    Array.from({ length: 20 }, (_, i) => i * 8),
+    Array.from({ length: 7 }, (_, i) => i * 50),
+  ]) {
     const { views, solve } = lap(angles)
-    assert.throws(() => locate(views, solve), /track a full lap/)
+    assert.throws(() => locate(views, solve), { message: retry })
   }
   const { views, solve } = lap(Array.from({ length: 16 }, (_, i) => i * 22.5))
   solve.camera.focal = NaN
-  assert.throws(() => locate(views, solve), /track a full lap/)
+  assert.throws(() => locate(views, solve), { message: retry })
+})
+
+test('a 210° orbit can still produce a solid and reports its missing arc', () => {
+  const { views, solve } = lap(Array.from({ length: 15 }, (_, i) => i * 15))
+  const { chosen, gap } = locate(views, solve)
+  assert.equal(chosen.length, 15)
+  assert.ok(Math.abs(gap - 150) < 0.1)
+  const frames = chosen.map(({ i, P }) => ({ ...views[i], P }))
+  const mesh = carve(frames, { radius: 55, height: 110, resolution: 40 })
+  assert.ok(mesh.indices.length > 1000)
+  assert.ok(mesh.positions.every(Number.isFinite))
+})
+
+test('a shaky lap recovers the common center despite bad cameras, missing poses and clipped outlines', () => {
+  const angles = Array.from({ length: 48 }, (_, i) => i * 7.5)
+  const { views, solve } = lap(
+    angles,
+    angles.map(() => 20),
+  )
+  const { images } = solve
+  const discarded = new Set([0, 2, 6, 9, 10, 14, 19, 23, 29, 36, 42])
+  // These incorrect camera positions would spoil a least-squares fit over
+  // the entire lap. One still points to the right place from far too far away.
+  for (const i of [0, 9, 19, 29, 42]) images[i].t[0] += 40
+  images[23].t[2] += 90
+  images[2] = { registered: false }
+  images[6].R[1] = NaN
+  images[10].R.fill(0)
+  for (const [i, view] of views.entries()) {
+    const dx = i === 14 ? -30 : Math.round(2 * Math.cos(2 * i))
+    const dy = Math.round(2 * Math.sin(i))
+    const radius = i === 36 ? 5 : 20
+    view.mask.fill(0)
+    for (let y = 60 + dy - radius; y <= 60 + dy + radius; y++) {
+      const center = y * view.width + 50 + dx
+      view.mask.fill(1, center - radius, center + radius + 1)
+    }
+  }
+  const { poses, chosen, usableIndices, gap } = locate(views, solve)
+  const expected = [...angles.keys()].filter((i) => !discarded.has(i))
+  assert.deepEqual(usableIndices, expected)
+  assert.deepEqual(
+    poses.map((p) => p.i),
+    expected,
+  )
+  assert.ok(chosen.length < poses.length)
+  assert.ok(chosen.every(({ i }) => !discarded.has(i)))
+  assert.equal(gap, largestGap(chosen).gap)
+  for (const { P } of chosen) {
+    const depth = 55 * P[10] + P[11]
+    assert.ok(Math.abs((55 * P[2] + P[3]) / depth - 50) < 2)
+    assert.ok(Math.abs((55 * P[6] + P[7]) / depth - 60) < 2)
+  }
 })
 
 test('manual span is the horizontal diameter regardless of the starting view or model height', () => {

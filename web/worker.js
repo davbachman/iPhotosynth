@@ -33,6 +33,6 @@ self.onmessage = ({ data }) => {
       self.postMessage({ result }, [result.positions.buffer, result.indices.buffer])
     }
   } catch (e) {
-    self.postMessage({ error: e.message })
+    self.postMessage({ error: e.message, code: e.code })
   }
 }

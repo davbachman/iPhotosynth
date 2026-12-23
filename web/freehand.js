@@ -2,7 +2,7 @@ import { Matrix3, Vector3 } from 'three'
 import { largestGap } from './scan.js'
 
 export const retry =
-  'Could not track a full lap. Circle slowly in good light. Include still, detailed ground around the subject and keep the same lens.'
+  'Too few overlapping views from different sides. Add more angles around the subject and include still background details.'
 const median = (values) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)]
 
 function bounds({ mask, width, height }) {
@@ -19,7 +19,16 @@ function bounds({ mask, width, height }) {
     top = Math.min(top, y)
     bottom = Math.max(bottom, y)
   }
-  if (right <= left || bottom <= top) return null
+  // A clipped box points away from the true center and understates the span.
+  if (
+    right <= left ||
+    bottom <= top ||
+    left === 0 ||
+    top === 0 ||
+    right === width - 1 ||
+    bottom === height - 1
+  )
+    return null
   return { u: (left + right) / 2, v: (top + bottom) / 2, span: Math.max(right - left, bottom - top) }
 }
 
@@ -37,11 +46,56 @@ function aim(rays) {
   return b.applyMatrix3(A.invert())
 }
 
-function offset(point, { center, ray, span }, focal) {
-  const v = point.clone().sub(center)
+function offset(point, { center, ray, span }, focal, v) {
+  v.subVectors(point, center)
   const d = v.dot(ray)
   if (d <= 0) return Infinity
   return (v.addScaledVector(ray, -d).length() * focal) / (d * span)
+}
+
+// One badly misplaced camera can pull a least-squares intersection away
+// from every good silhouette. When that happens, try intersections of
+// well-separated rays. Prefer centers supported by many small residuals.
+function fitSubject(rays, focal) {
+  if (rays.length < 8) throw Error(retry)
+  const scratch = new Vector3()
+  let focus = aim(rays)
+  function score(point) {
+    let support = 0
+    for (const r of rays) {
+      const error = offset(point, r, focal, scratch) / 0.26
+      if (error < 1) support += 1 - error * error
+    }
+    return support
+  }
+  if (rays.some((r) => offset(focus, r, focal, scratch) > 0.26)) {
+    let best = score(focus)
+    for (let i = 0; i < rays.length; i++) {
+      for (let j = 0; j < i; j++) {
+        if (Math.abs(rays[i].ray.dot(rays[j].ray)) > 0.95) continue
+        const point = aim([rays[i], rays[j]])
+        const support = score(point)
+        if (support > best) {
+          best = support
+          focus = point
+        }
+      }
+    }
+  }
+
+  // Distance compensates for changes in magnification while walking.
+  // Reject gross scale errors, allowing for a changing apparent profile.
+  const span = (r) => (r.center.distanceTo(focus) * r.span) / focal
+  let usable
+  for (const limit of [0.34, 0.26]) {
+    const aligned = rays.filter((r) => offset(focus, r, focal, scratch) <= limit)
+    if (aligned.length < 8) throw Error(retry)
+    const scale = median(aligned.map(span))
+    usable = aligned.filter((r) => span(r) >= scale / 2 && span(r) <= 2 * scale)
+    if (usable.length < 8) throw Error(retry)
+    focus = aim(usable)
+  }
+  return { usable, focus, unit: median(usable.map(span)) / 75 }
 }
 
 // Sample directions on the sphere. Two passes through the same azimuth
@@ -83,23 +137,19 @@ export function locate(views, { camera, images, points = [] }) {
   const f = focal / Math.max(width, height)
   if (!(f > 0.32 && f < 3)) throw Error(retry)
   const rays = []
-  for (const [i, { R, t, registered }] of images.entries()) {
-    if (!registered) continue
+  for (const [i, image] of images.entries()) {
+    if (!image?.registered) continue
+    const { R, t } = image
+    if (R?.length !== 9 || t?.length !== 3 || !R.every(Number.isFinite) || !t.every(Number.isFinite)) continue
     const box = bounds(views[i])
     if (!box) continue
     const inverse = new Matrix3().fromArray(R) // row-major array read as column-major = R transpose
+    if (Math.abs(inverse.determinant() - 1) > 0.01) continue
     const center = new Vector3(...t).negate().applyMatrix3(inverse)
-    const ray = new Vector3(box.u - cx, box.v - cy, focal).normalize().applyMatrix3(inverse)
+    const ray = new Vector3(box.u - cx, box.v - cy, focal).applyMatrix3(inverse).normalize()
     rays.push({ i, center, ray, span: box.span, R, t })
   }
-  if (rays.length < 8) throw Error(retry)
-  const estimate = aim(rays)
-  const aligned = rays.filter((r) => offset(estimate, r, focal) <= 0.34)
-  if (aligned.length < 8) throw Error(retry)
-  const focus = aim(aligned)
-  const usable = aligned.filter((r) => offset(focus, r, focal) <= 0.26)
-  if (usable.length < 8) throw Error(retry)
-  const unit = median(usable.map((r) => (r.center.distanceTo(focus) * r.span) / focal)) / 75
+  const { usable, focus, unit } = fitSubject(rays, focal)
 
   // With the phone upright, its image-right vectors lie in the horizontal
   // plane. Fit the normal, starting from the mean image-up direction.
@@ -144,10 +194,11 @@ export function locate(views, { camera, images, points = [] }) {
     return cols.map((c) => delta.dot(c) / (unit * unit))
   }
   const cameras = new Map(poses.map(({ i, P }, k) => [i, { P, center: local(usable[k].center) }]))
-  if (largestGap(poses).gap > 110) throw Error(retry)
-
   const chosen = spacedViews(poses, directions)
-  if (chosen.length < 8 || largestGap(chosen).gap > 110) throw Error(retry)
+  const { gap } = largestGap(chosen)
+  // A partial orbit can still constrain the shape if the cameras span at
+  // least a semicircle. Report the gap so the user can judge the result.
+  if (chosen.length < 8 || gap > 180 + 1e-6) throw Error(retry)
   const surface = [],
     underside = []
   // Points seen from high and low perspectives can trim opposite faces.
@@ -185,7 +236,14 @@ export function locate(views, { camera, images, points = [] }) {
     if (z >= 30 && above >= 2) surface.push(x, y, z)
     if (z <= 80 && below >= 2) underside.push(x, y, z)
   }
-  return { chosen, surface: Float32Array.from(surface), underside: Float32Array.from(underside) }
+  return {
+    chosen,
+    poses,
+    usableIndices: usable.map((r) => r.i),
+    gap,
+    surface: Float32Array.from(surface),
+    underside: Float32Array.from(underside),
+  }
 }
 
 // Maximum horizontal span independent of the starting angle of the lap.

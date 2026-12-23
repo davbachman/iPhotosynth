@@ -73,7 +73,11 @@
             <button class="text" id="drop-pass">Remove pass</button>
           </div>
           <div id="strip"></div>
-          <p id="hint"></p>
+          <p id="hint" aria-live="polite"></p>
+          <div class="row" id="review-actions">
+            <button id="return-model" class="text" hidden><span data-icon="Box"></span>Back to model</button>
+            <button id="next-unused" class="text" hidden>Next unused</button>
+          </div>
           <div class="row" id="coverage-row">
             <svg id="coverage" viewBox="0 0 92 92"></svg>
             <div>
@@ -117,7 +121,10 @@
           <button class="text" id="estimate" hidden>Use approximate live shape</button>
         </div>
         <div id="finish" hidden>
-          <button id="back" class="text"><span data-icon="ChevronLeft"></span>Review photos</button>
+          <div class="row" id="review-links">
+            <button id="back" class="text"><span data-icon="ChevronLeft"></span>Review photos</button>
+            <button id="unused" class="text" hidden></button>
+          </div>
           <h1>Print settings</h1>
           <p class="lead" id="scale-hint"></p>
           <label class="field" id="axis" hidden
@@ -328,8 +335,14 @@
         again if the underside is a different color.
       </p>
       <p>
-        Tap <strong>Done</strong> after any pass. Review your photos, continue the live scan or build one
-        model from all the heights. Keep the app open until you export.
+        Tap <strong>Done</strong> after any pass. You can keep scanning or build from the views that line up.
+        If a few photos are shaky, try building before you retake them. Keep this tab open until you export.
+      </p>
+      <p>
+        Tap <strong>Review photos</strong> to see which outlines shaped the model. Green numbers mark those
+        photos. Tap <strong>Review unused</strong> to see why a photo was skipped. You can also return to the
+        model without rebuilding. Check any gaps before printing. If the photos cannot be aligned, Live scan
+        can estimate an <strong>Approximate model</strong> from the phone angles and outlines.
       </p>
       <ol>
         <li>
@@ -394,7 +407,8 @@
       </p>
       <p>
         Photos and models stay on your device. Keep this tab open while scanning and save the STL before
-        reloading or closing it. To keep the original video, record in Camera and use <strong>Choose video</strong>.
+        reloading or closing it. To keep the original video, record in Camera and use
+        <strong>Choose video</strong>.
       </p>
     </dialog>
     <dialog id="connect">
